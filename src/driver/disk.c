@@ -1,0 +1,153 @@
+#include "header/driver/disk.h"
+#include "header/cpu/portio.h"
+
+#define ATA_DATA 0x1F0
+#define ATA_STATUS 0x1F7
+#define ATA_CONTROL 0x3F6
+#define ATA_POLL_LIMIT 1000000u
+
+static bool last_error;
+static uint32_t device_sectors;
+
+bool disk_has_error(void) { return last_error; }
+
+static void settle(void) {
+    for (unsigned i = 0; i < 4; ++i)
+        (void)in(ATA_CONTROL);
+}
+
+/* Do not confuse drive-ready (RDY) with data-request (DRQ). */
+static bool wait_status(bool data, bool check_error) {
+    uint8_t status = 0;
+    for (uint32_t i = 0; i < ATA_POLL_LIMIT; ++i) {
+        status = in(ATA_STATUS);
+        /* Firmware may leave an absent slave selected. A zero idle status
+         * must allow selecting our master; command/data waits still reject it. */
+        if (status == 0 && !check_error)
+            return true;
+        if (status == 0 || status == 0xFF)
+            break;
+        if (status & ATA_STATUS_BSY)
+            continue;
+        if (check_error && (status & (ATA_STATUS_ERR | ATA_STATUS_DF)))
+            break;
+        if (data ? (status & ATA_STATUS_DRQ) : !(status & ATA_STATUS_DRQ))
+            return true;
+    }
+#if KERNEL_TEST_MODE > 0
+    const char *hex = "0123456789ABCDEF";
+    const char *message = "ATA wait failed: status=";
+    while (*message) out(0xE9, *message++);
+    out(0xE9, hex[status >> 4]);
+    out(0xE9, hex[status & 15]);
+    out(0xE9, data ? 'D' : 'I');
+    out(0xE9, check_error ? 'C' : 'S');
+    out(0xE9, '\n');
+#endif
+    last_error = true;
+    return false;
+}
+
+static bool select_master(uint32_t lba) {
+    /* Polling driver: suppress device IRQs, select primary master. */
+    out(ATA_CONTROL, 2);
+    if (!wait_status(false, false))
+        return false;
+    out(0x1F6, 0xE0 | ((lba >> 24) & 0x0F));
+    settle();
+    if (!wait_status(false, false))
+        return false;
+    return true;
+}
+
+/* IDENTIFY words 60/61 give the LBA28 sector count. Checking the whole range
+ * before READ/WRITE prevents a crossing request from changing its valid prefix.
+ * This fixed primary-master driver does not support hot swapping devices. */
+static bool identify_capacity(void) {
+    if (device_sectors != 0) return true;
+    if (!select_master(0)) return false;
+    out(0x1F2, 0);
+    out(0x1F3, 0);
+    out(0x1F4, 0);
+    out(0x1F5, 0);
+    out(ATA_STATUS, 0xEC);
+    settle();
+    if (!wait_status(true, true)) return false;
+    uint16_t identify[256];
+    for (uint32_t word = 0; word < 256; ++word)
+        identify[word] = in16(ATA_DATA);
+    settle();
+    if (!wait_status(false, true)) return false;
+    uint32_t sectors = identify[60] | ((uint32_t)identify[61] << 16);
+    /* The interface transfers 512-byte logical sectors only. */
+    bool long_sector = (identify[106] & 0xD000) == 0x5000 &&
+                       (identify[117] != 256 || identify[118] != 0);
+    if (!(identify[49] & (1u << 9)) || sectors == 0 ||
+        sectors > 0x10000000u || long_sector) {
+        last_error = true;
+        return false;
+    }
+    device_sectors = sectors;
+    return true;
+}
+
+static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command) {
+    last_error = false;
+    if (!ptr || !count || lba > 0x0FFFFFFFu ||
+        (uint32_t)(count - 1) > 0x0FFFFFFFu - lba) {
+        last_error = true;
+        return false;
+    }
+    if (!identify_capacity()) return false;
+    if (lba >= device_sectors || count > device_sectors - lba) {
+        last_error = true;
+        return false;
+    }
+    if (!select_master(lba)) return false;
+    out(0x1F1, 0);
+    out(0x1F2, count);
+    out(0x1F3, (uint8_t)lba);
+    out(0x1F4, (uint8_t)(lba >> 8));
+    out(0x1F5, (uint8_t)(lba >> 16));
+    out(ATA_STATUS, command);
+    settle();
+    return true;
+}
+
+void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
+    if (!begin(ptr, lba, count, 0x20))
+        return;
+    uint8_t *bytes = ptr;
+    for (uint32_t sector = 0; sector < count; ++sector) {
+        if (!wait_status(true, true))
+            return;
+        for (uint32_t word = 0; word < HALF_BLOCK_SIZE; ++word) {
+            uint16_t value = in16(ATA_DATA);
+            *bytes++ = (uint8_t)value;
+            *bytes++ = (uint8_t)(value >> 8);
+        }
+        settle();
+    }
+    (void)wait_status(false, true);
+}
+
+void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
+    if (!begin(ptr, lba, count, 0x30))
+        return;
+    const uint8_t *bytes = ptr;
+    for (uint32_t sector = 0; sector < count; ++sector) {
+        if (!wait_status(true, true))
+            return;
+        for (uint32_t word = 0; word < HALF_BLOCK_SIZE; ++word) {
+            uint16_t value = bytes[0] | ((uint16_t)bytes[1] << 8);
+            out16(ATA_DATA, value);
+            bytes += 2;
+        }
+        settle();
+    }
+    if (!wait_status(false, true))
+        return;
+    out(ATA_STATUS, 0xE7); /* FLUSH CACHE: completion precedes API return. */
+    settle();
+    (void)wait_status(false, true);
+}
