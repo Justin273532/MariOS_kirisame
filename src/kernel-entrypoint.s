@@ -1,19 +1,23 @@
+bits 32
 global loader       ; the entry symbol for ELF
 global load_gdt     ; load GDT table
 extern kernel_setup ; kernel
 
-KERNEL_STACK_SIZE equ 4096           ; size of stack in bytes
+KERNEL_STACK_SIZE equ 2097152        ; required 2 MiB kernel stack
 MAGIC_NUMBER      equ 0x1BADB002     ; define the magic number constant
 FLAGS             equ 0x0            ; multiboot flags
 CHECKSUM          equ -MAGIC_NUMBER  ; calculate the checksum
                                      ; (magic number + checksum + flags should equal 0)
 
 section .bss
-align 4                              ; align at 4 bytes
+align 16                             ; preserve GCC call-stack alignment
+global kernel_stack
+global kernel_stack_top
 kernel_stack:                        ; label points to beginning of memory
     resb KERNEL_STACK_SIZE           ; reserve stack for the kernel
+kernel_stack_top:
 
-section .multiboot                   ; GNU GRUB Multiboot header
+section .multiboot progbits alloc noexec nowrite align=4
 align 4                              ; the code must be 4 byte aligned
     dd MAGIC_NUMBER                  ; write the magic number to the machine code,
     dd FLAGS                         ; the flags,
@@ -22,9 +26,14 @@ align 4                              ; the code must be 4 byte aligned
 
 section .text                                  ; start of the text (code) 
 loader:                                        ; the loader label (defined as entry point in linker script)
+    cli
+    cld
     mov  esp, kernel_stack + KERNEL_STACK_SIZE ; setup stack register to proper location
+    xor  ebp, ebp
     call kernel_setup
 .loop:
+    cli
+    hlt
     jmp .loop                                  ; loop forever
 
 
@@ -48,4 +57,8 @@ flush_cs:
     mov ss, ax
     mov ds, ax
     mov es, ax
+    mov fs, ax
+    mov gs, ax
     ret
+
+section .note.GNU-stack noalloc noexec nowrite progbits
