@@ -19,7 +19,7 @@ CFLAGS := -std=gnu11 -m32 -g -O2 -Wall -Wextra -Werror -ffreestanding \
           -MMD -MP -Isrc -DKERNEL_TEST_MODE=$(TEST_MODE)
 AFLAGS := -f elf32 -g -F dwarf
 LFLAGS := -T src/linker.ld -melf_i386
-SOURCES := src/kernel.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c)
+SOURCES := src/kernel.c src/kernel-ui.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c)
 ifneq ($(TEST_MODE),0)
 SOURCES += tests/kernel_tests.c
 endif

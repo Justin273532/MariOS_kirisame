@@ -9,6 +9,7 @@
 #include "header/driver/keyboard.h"
 #if KERNEL_TEST_MODE == 0
 #include "header/filesystem/ext2.h"
+#include "header/kernel-ui.h"
 #else
 extern void kernel_test_run(void);
 #endif
@@ -22,7 +23,7 @@ static void message(const char *text, uint8_t row) {
 }
 
 #if KERNEL_TEST_MODE == 0
-/* Small VGA console, not a shell: leave the two startup lines intact. */
+/* Keep the three-row header outside the editable typing area. */
 static void console_newline(uint8_t *row, uint8_t *col) {
     *col = 0;
     if (++*row < 25) return;
@@ -99,6 +100,7 @@ void kernel_setup(void) {
 #else
     initialize_filesystem_ext2();
     message(filesystem_ext2_is_ready() ? "EXT2 ready" : "EXT2 unavailable: disk preserved", 1);
+    kernel_ui_initialize();
     uint8_t row = 3, col = 0;
     bool insert = false;
     for (;;) {
@@ -107,7 +109,9 @@ void kernel_setup(void) {
             __asm__ volatile("pause");
             continue;
         }
-        console_event(event, &row, &col, &insert);
+        if (kernel_ui_handle(event)) {
+            if (!kernel_ui_active()) framebuffer_set_cursor(row, col);
+        } else console_event(event, &row, &col, &insert);
     }
 #endif
     for (;;) __asm__ volatile("hlt");
