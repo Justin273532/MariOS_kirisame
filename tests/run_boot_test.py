@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test the normal ISO, keyboard echo, remount, and refused-disk preservation."""
+"""Exercise the production console/workshop, remount, and refused-disk preservation."""
 import argparse
 import hashlib
 import json
@@ -59,6 +59,38 @@ def production_boot(iso, image, folder, name, expected, timeout):
                 time.sleep(0.02)
             if expected == "EXT2 ready" and "EXT2 unavailable" in text:
                 raise RuntimeError("Production mount unexpectedly refused the fresh filesystem")
+            def expect_text(row, expected_text):
+                until = time.monotonic() + 5
+                while True:
+                    result = qmp(proc, "human-monitor-command", {
+                        "command-line": f"xp /80hx {0xB8000 + row * 160:#x}"})
+                    cells = []
+                    for line in result["return"].splitlines():
+                        if ":" in line:
+                            cells.extend(int(v, 16) for v in re.findall(
+                                r"0x[0-9a-fA-F]+", line.split(":", 1)[1]))
+                    actual = "".join(chr(v & 255) for v in cells)
+                    if expected_text in actual:
+                        responses.append(result)
+                        return
+                    if time.monotonic() >= until:
+                        raise RuntimeError(f"Workshop row {row}: expected {expected_text!r}, got {actual!r}")
+                    time.sleep(0.01)
+
+            expect_text(0, "MariOS  /  Home")
+            expect_text(19, "key labeled F1")
+            if name == "first":
+                qmp(proc, "screendump", {"filename": str(folder / "home.png"), "format": "png"})
+            key_chord(proc, ["f3"])
+            expect_text(0, "Keyboard guide")
+            expect_text(10, "hold Ctrl, tap L")
+            expect_text(20, "Repository: the project's source files")
+            if name == "first":
+                qmp(proc, "screendump", {"filename": str(folder / "help.png"), "format": "png"})
+            key_chord(proc, ["f4"])
+            expect_text(0, "MariOS  /  Home")
+            key_chord(proc, ["f2"])
+            expect_text(0, "MariOS  /  Typing pad")
             response = qmp(proc, "human-monitor-command", {"command-line": "xp /1hx 0xb81e0"})
             responses.append(response)
             match = re.search(r":\s*(0x[0-9a-fA-F]+)", response["return"])
@@ -107,9 +139,49 @@ def production_boot(iso, image, folder, name, expected, timeout):
                     key_chord(proc, keys)
                     expect_cell(row, col, value)
                 expect_cell(23, 0, 0x077A)  # Previous bottom line scrolled up.
-                expect_cell(0, 0, 0x074D)  # Startup banner survived scrolling/clear.
+                expect_cell(0, 2, 0x3F4D)  # Startup banner survived scrolling/clear.
                 print("PASS production modifiers/Tab/navigation/Insert/Delete/Backspace/Ctrl+L/scrolling",
                       flush=True)
+            key_chord(proc, ["f1"])
+            expect_text(0, "MariOS  /  Files")
+            if name == "first":
+                # Navigate with arrows and Enter, then exercise real CRUD with shortcuts.
+                key_chord(proc, ["down"])
+                key_chord(proc, ["up"])
+                key_chord(proc, ["ret"])
+                expect_text(16, "Created folder")
+                for key, outcome in [
+                    ("w", "Saved hello.txt to disk"),
+                    ("w", "already exists; kept unchanged"),
+                    ("r", "Read hello.txt from disk"),
+                    ("x", "delete its file first"),
+                    ("d", "Deleted hello.txt"),
+                    ("r", "hello.txt missing"),
+                    ("x", "Removed empty folder"),
+                    ("n", "Created folder"),
+                    ("w", "Saved hello.txt to disk"),
+                    ("r", "Read hello.txt from disk"),
+                ]:
+                    key_chord(proc, [key])
+                    expect_text(16, outcome)
+                    if key == "r" and "from disk" in outcome:
+                        expect_text(18, "Hello from MariOS! This file lives on disk.")
+                qmp(proc, "screendump", {"filename": str(folder / "files.png"), "format": "png"})
+                # Moving between pages must retain the file state and the typing pad.
+                key_chord(proc, ["f3"])
+                expect_text(0, "Keyboard guide")
+                key_chord(proc, ["f4"])
+                expect_text(0, "MariOS  /  Home")
+                key_chord(proc, ["f1"])
+                expect_text(13, "hello.txt is saved")
+                expect_text(18, "Hello from MariOS! This file lives on disk.")
+                print("PASS production pages, keyboard guide, actual CRUD, duplicate/nonempty rejection", flush=True)
+            elif expected != "EXT2 ready":
+                key_chord(proc, ["n"])
+                expect_text(16, "Storage unavailable. Your disk has not been changed")
+            key_chord(proc, ["esc"])
+            expect_text(0, "MariOS  /  Typing pad")
+            expect_text(3, "h" if name == "first" else "a")
             registers = qmp(proc, "human-monitor-command", {"command-line": "info registers"})
             responses.append(registers)
             (folder / f"{name}.qmp-evidence.json").write_text(json.dumps(responses, indent=2) + "\n")
@@ -165,6 +237,13 @@ def main():
         if result.returncode != 0:
             raise RuntimeError(f"Independent image consistency check failed: {result.stdout}{result.stderr}")
         report["independent_image_check"] = result.stdout.strip()
+        metadata = json.loads(result.stdout)
+        if metadata["directories"] != 2 or metadata["files"] != 1:
+            raise RuntimeError(f"Workshop data did not survive reboot: {metadata}")
+        # The independent checker establishes unique ownership and reachability;
+        # additionally verify the saved demo payload survived the second boot.
+        if image.read_bytes().count(b"Hello from MariOS! This file lives on disk.") != 1:
+            raise RuntimeError("Persisted workshop payload missing or duplicated")
         print("PASS production remount SHA-256 unchanged and independent metadata check", flush=True)
 
         sample_copy = folder / "incompatible-sample-copy.bin"
