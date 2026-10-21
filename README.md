@@ -6,6 +6,13 @@ An i386 teaching kernel using the IF2130 edition of EXT2.
 
 Contents: [Run](#run) · [Features](#features) · [Verification](#verification) · [Filesystem format](#filesystem-format)
 
+## Group Members
+
+| Nama | NIM | Kelas |
+| --- | --- | --- |
+| Matthew Allen Reynaldo | 13525001 | K-01 |
+| Justin William | 13525042 | K-03 |
+
 ## Run
 
 ### Requirements
