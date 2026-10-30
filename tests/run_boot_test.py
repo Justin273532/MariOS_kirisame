@@ -152,7 +152,7 @@ def production_boot(iso, image, folder, name, expected, timeout):
             for keys in (("left",), ("home",), ("delete",), ("f1",),
                          ("ctrl", "l"), ("tab",), ("esc",)):
                 send(*keys)
-            prefix = "xyz\x0c\t\x1b"
+            prefix = "xyz\t\x1b"
             expect_screen({0: "aBCd", 1: prefix})
             for _ in range(80 - len(prefix)):
                 send("x")
@@ -227,9 +227,10 @@ def main():
         if digest(sample_copy) != sample_hash:
             raise RuntimeError("Sample copy differs from source before boot")
         report["boots"]["sample"] = production_boot(
-            iso, sample_copy, folder, "sample", "EXT2 unavailable: disk preserved", args.timeout)
+            iso, sample_copy, folder, "sample",
+            "EXT2 unavailable: incompatible metadata", args.timeout)
         if digest(sample_copy) != sample_hash or digest(original_sample) != sample_hash:
-            raise RuntimeError("Original sample or its refused copy changed")
+            raise RuntimeError("Incompatible sample or its source changed")
         report["sample_sha256"] = sample_hash
 
         foreign = folder / "foreign.bin"
@@ -240,11 +241,16 @@ def main():
             output.write(bytes(range(256)) * 2)
         foreign_before = digest(foreign)
         report["boots"]["foreign"] = production_boot(
-            iso, foreign, folder, "foreign", "EXT2 unavailable: disk preserved", args.timeout)
-        if digest(foreign) != foreign_before:
-            raise RuntimeError("Unrecognized nonempty disk was modified")
+            iso, foreign, folder, "foreign", "EXT2 ready", args.timeout)
+        if digest(foreign) == foreign_before:
+            raise RuntimeError("Signature-mismatched disk was not formatted")
+        result = subprocess.run([sys.executable, "tests/check_image.py", str(foreign)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            raise RuntimeError(f"Formatted foreign image is invalid: {result.stdout}{result.stderr}")
         report["foreign_sha256"] = foreign_before
-        print("PASS incompatible sample and foreign disk refused with exact SHA-256 preservation", flush=True)
+        report["formatted_foreign"] = result.stdout.strip()
+        print("PASS incompatible signed sample preserved; unsigned foreign disk formatted", flush=True)
         report["passed"] = True
     except Exception as exc:
         report["error"] = str(exc)

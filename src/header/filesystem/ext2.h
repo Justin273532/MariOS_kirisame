@@ -329,10 +329,10 @@ int8_t read(struct EXT2DriverRequest request);
 /**
  * @brief EXT2 write, write a file or a folder to file system
  *
- * @param request buffer_size == 0 creates a directory; otherwise creates a file.
- *                is_directory is ignored, as in the kit. Empty regular files
- *                are therefore not representable. Per the user requirement,
- *                duplicate names are rejected across both files and directories.
+ * @param request is_directory selects a directory; otherwise a regular file is
+ *                created with buffer_size bytes. A zero-sized regular file is
+ *                valid, and directory requests ignore buf and buffer_size.
+ *                Duplicate names are rejected across files and directories.
  * @return Error code: 0 success - 1 file/folder already exist - 2 invalid parent folder - -1 unknown
  */
 int8_t write(struct EXT2DriverRequest *request);

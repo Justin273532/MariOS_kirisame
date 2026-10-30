@@ -48,8 +48,8 @@ Run these commands in your host computer's terminal.
    make disk DISK_IMAGE=bin/my-new-disk.bin
    ```
 
-   If that filename already exists, reuse it in the next step or choose another
-   filename for a fresh disk. The command refuses to overwrite existing images.
+   If that filename already exists, choose another filename for a fresh disk.
+   The command refuses to overwrite existing images.
 
 4. Start the OS in QEMU using that disk:
 
@@ -78,6 +78,8 @@ make run DISK_IMAGE=bin/my-new-disk.bin
 
 `make run` rebuilds changed source files automatically. It uses the existing disk;
 you do not need to run `make disk` again. Use the same `DISK_IMAGE` path each time.
+The filesystem formats any disk whose signature is missing or mismatched.
+Do not point it at a disk containing data you need to preserve.
 Build and clean targets preserve disk images.
 
 ### Troubleshooting and debugging
@@ -88,8 +90,9 @@ Build and clean targets preserve disk images.
 - **QEMU cannot open a display:** run from a graphical desktop, or configure
   graphical application support in your Linux/WSL environment.
 - **Filesystem initialization:** use a fresh disk created by `make disk` or a disk
-  previously initialized by MariOS. The kernel no longer displays a storage-status
-  message. See [Filesystem format](#filesystem-format) for the sample-image limitation.
+  previously initialized by this filesystem version. A missing or mismatched
+  signature triggers formatting and destroys the disk's previous contents;
+  matching signatures with invalid metadata are refused without formatting.
 - **Paused at startup:** use `make run` for normal use. `make debug` deliberately
   waits for a debugger before running the OS.
 
@@ -125,25 +128,27 @@ make test-fs       # Filesystem operations and persistence in QEMU
 make test-boot     # Production keyboard echo, reboot, disk preservation
 ```
 
-Evidence is retained under `bin/tests/`. Host tests cover allocation exhaustion,
-directory growth, indirect boundaries, corruption rejection, and exact contents.
+Evidence is retained under `bin/tests/`. Host tests cover allocation exhaustion, directory growth, indirect boundaries,
+disk I/O errors, and exact contents.
 LeakSanitizer is disabled for the ptrace-based test environment; ASan and UBSan
 remain enabled.
 
 ## Filesystem format
 
 The course format uses 512-byte blocks, eight block groups, packed 70-byte inodes,
-and 9-byte directory headers; it is not a Linux EXT2 image. A zero-size `write`
-creates a directory, and `read_directory` returns its inode. Empty regular files
-are not represented by this API. Only an entirely zero-filled 4 MiB disk is
-automatically initialized. Unrecognized nonempty images are preserved.
+and 9-byte directory headers; it is not a Linux EXT2 image. `write` uses
+`is_directory` to select the object type; a regular file may have size zero.
+`read_directory` returns the directory inode. A missing or mismatched signature
+causes the 4 MiB disk to be formatted. This is destructive: the filesystem does
+not preserve or migrate other disk formats. If the signature matches but the
+metadata is invalid or incompatible, initialization fails without formatting.
 
 On 2026-10-21, the sample downloaded from the
 [official template](https://github.com/Nathan-Marpaung/os-template-2026/tree/main/.kit/ch2)
 matched the bundled sample exactly (SHA-256
 `a24cb83c234b6f51944b2fe70185a445ead6e8f45ac6101398eee40ff20e48cb`).
-It uses layouts incompatible with the accompanying kit header and is refused
-without modification. A compatible updated official sample was not available
-at that source; compatibility with that reported update remains unverified.
+It uses a layout incompatible with this implementation despite having the same
+signature, so it is refused without modification. The boot test verifies this
+behavior on a disposable copy.
 
 Metadata is persisted, but there is no journal or power-loss atomicity guarantee.

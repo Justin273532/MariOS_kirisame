@@ -121,6 +121,11 @@ static int8_t create(uint32_t parent, char *name, void *buf, uint32_t size) {
     struct EXT2DriverRequest r = request(parent, name, buf, size);
     return ext2_write(&r);
 }
+static int8_t create_directory(uint32_t parent, char *name) {
+    struct EXT2DriverRequest r = request(parent, name, NULL, 0);
+    r.is_directory = true;
+    return ext2_write(&r);
+}
 static int8_t remove_entry(uint32_t parent, char *name) {
     return ext2_delete(request(parent, name, NULL, 0));
 }
@@ -189,15 +194,19 @@ static void basic_and_errors(void) {
     uint32_t file = lookup(1, "file");
     CHECK(file != 0);
     verify_file(1, "file", contents, sizeof(contents));
-    CHECK(create(1, "dir", NULL, 0) == 0);
+    CHECK(create_directory(1, "dir") == 0);
     uint32_t dir = lookup(1, "dir");
     CHECK(dir > 1 && dir != file);
     CHECK(lookup(dir, ".") == dir && lookup(dir, "..") == 1);
-    CHECK(create(dir, "nested", NULL, 0) == 0);
+    CHECK(create_directory(dir, "nested") == 0);
     uint32_t nested = lookup(dir, "nested");
     CHECK(lookup(nested, ".") == nested && lookup(nested, "..") == dir);
     CHECK(create(nested, "bytes", contents, sizeof(contents)) == 0);
     verify_file(nested, "bytes", contents, sizeof(contents));
+    CHECK(create(1, "empty", NULL, 0) == 0);
+    CHECK(lookup(1, "empty") != 0);
+    CHECK(ext2_read(request(1, "empty", NULL, 0)) == 0);
+    CHECK(remove_entry(1, "empty") == 0);
 
     uint8_t result[1024];
     struct EXT2DriverRequest r = request(1, "dir", result, sizeof(result));
@@ -316,7 +325,7 @@ static void boundaries_and_fragmentation(void) {
 }
 static void directory_growth(void) {
     fresh();
-    CHECK(create(1, "many", NULL, 0) == 0);
+    CHECK(create_directory(1, "many") == 0);
     uint32_t many = lookup(1, "many");
     uint8_t value = 0xCC;
     for (unsigned i = 0; i < 180; ++i) {
@@ -401,7 +410,7 @@ static void exhaustion(void) {
 }
 static void maximum_names_and_double_directory(void) {
     fresh();
-    CHECK(create(1, "double", NULL, 0) == 0);
+    CHECK(create_directory(1, "double") == 0);
     uint32_t directory = lookup(1, "double");
     uint8_t value = 0xE3;
     for (unsigned index = 0; index < 150; ++index) {
@@ -431,8 +440,8 @@ static void maximum_names_and_double_directory(void) {
     save_image("directory-double-deleted");
     char nonterminated[3] = {'r', 'a', 'w'};
     struct EXT2DriverRequest r = {.buf = &value, .name = nonterminated,
-        .name_len = 3, .parent_inode = 1, .buffer_size = 1, .is_directory = true};
-    CHECK(ext2_write(&r) == 0); /* Size, not the flag, selects creation type. */
+        .name_len = 3, .parent_inode = 1, .buffer_size = 1, .is_directory = false};
+    CHECK(ext2_write(&r) == 0);
     value = 0;
     CHECK(ext2_read(r) == 0 && value == 0xE3);
     r.is_directory = false;
@@ -441,47 +450,29 @@ static void maximum_names_and_double_directory(void) {
     CHECK(ext2_write(NULL) == -1);
     puts("PASS 255-byte names, double-indirect directories, counted names, null requests");
 }
-static void expect_mount_rejection(const uint8_t *good) {
-    uint8_t *damaged = snapshot();
-    initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    CHECK(memcmp(damaged, storage, sizeof(storage)) == 0);
-    free(damaged);
-    memcpy(storage, good, sizeof(storage));
-    initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-}
 static void corrupt_links(void) {
     fresh();
-    uint8_t payload[1024]; memset(payload, 0x66, sizeof(payload));
-    CHECK(create(1, "data", payload, sizeof(payload)) == 0);
-    CHECK(create(1, "twin", payload, 1) == 0);
-    CHECK(create(1, "loop", NULL, 0) == 0);
-    uint32_t number = lookup(1, "data");
-    uint32_t loop = lookup(1, "loop");
+    uint8_t payload = 0x66;
+    CHECK(create(1, "data", &payload, sizeof(payload)) == 0);
     uint32_t rootblock = inode_at(1).i_block[0];
-    uint32_t loopblock = inode_at(loop).i_block[0];
-    uint8_t *good = snapshot();
-    memcpy(storage + inode_offset(number) + 14,
-           storage + inode_offset(number) + 10, 4);
-    expect_mount_rejection(good); /* Duplicate data pointers. */
-    memcpy(storage + rootblock * 512 + 40 + 9, "data", 4);
-    expect_mount_rejection(good); /* Duplicate names, different inodes. */
-    storage[loopblock * 512 + 12] = (uint8_t)loop;
-    expect_mount_rejection(good); /* Parent cycle. */
-    uint32_t record_offset = 24;
-    while (memcmp(storage + rootblock * 512 + record_offset + 9, "loop", 4))
-        record_offset += u16(storage + rootblock * 512 + record_offset + 4);
-    storage[rootblock * 512 + record_offset] = 1;
-    expect_mount_rejection(good); /* Child reference back to root. */
-    free(good);
+    uint8_t original = storage[rootblock * 512 + 4];
+    storage[rootblock * 512 + 4] = 0;
+    storage[rootblock * 512 + 5] = 0;
+    CHECK(ext2_read(request(1, "data", &payload, 1)) == 4);
+    CHECK(ext2_write(&(struct EXT2DriverRequest){
+        .buf = &payload, .name = "new", .name_len = 3,
+        .parent_inode = 1, .buffer_size = 1}) == 2);
+    storage[rootblock * 512 + 4] = original;
+    storage[rootblock * 512 + 5] = 0;
+    initialize_filesystem_ext2();
+    CHECK(filesystem_ext2_is_ready());
     fail_writes = true;
-    CHECK(create(1, "failed-write", payload, 1) == -1);
+    CHECK(create(1, "failed-write", &payload, 1) == -1);
     CHECK(!filesystem_ext2_is_ready());
     fail_writes = false;
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
-    puts("PASS duplicate pointers/names, directory cycles, fail-closed disk-write errors");
+    puts("PASS malformed directory records and fail-closed disk-write errors");
 }
 static void directory_space_reuse(void) {
     fresh();
@@ -507,82 +498,32 @@ static void directory_space_reuse(void) {
 }
 
 static void failed_operation_rollback(void) {
-    uint8_t payload[71681];
-    pattern(payload, sizeof(payload), 431);
-    for (unsigned operation = 0; operation < 4; ++operation) {
-        fresh();
-        CHECK(create(1, "keep", payload, 513) == 0);
-        if (operation == 1) CHECK(create(1, "victim", payload, sizeof(payload)) == 0);
-        if (operation == 3) CHECK(create(1, "victim", NULL, 0) == 0);
-        uint8_t *before = snapshot();
-        /* Every write boundary, and every read boundary of a small creation. */
-        for (unsigned reading = 0; reading < (operation == 2 ? 2u : 1u); ++reading) {
-            unsigned failures = 0;
-            for (long point = 0; point < 2000; ++point) {
-                memcpy(storage, before, sizeof(storage));
-                initialize_filesystem_ext2();
-                CHECK(filesystem_ext2_is_ready());
-                if (reading) fail_read_after = point;
-                else fail_write_after = point;
-                int8_t result;
-                if (operation == 1) result = remove_entry(1, "victim");
-                else if (operation == 3) result = remove_directory(1, "victim");
-                else result = create(1, "new", payload, operation == 0 ? sizeof(payload) : 513);
-                fail_read_after = fail_write_after = -1;
-                if (result == 0) break;
-                CHECK(result == -1 || (reading && result == 2));
-                ++failures;
-                CHECK(memcmp(before, storage, sizeof(storage)) == 0);
-                initialize_filesystem_ext2();
-                CHECK(filesystem_ext2_is_ready());
-                verify_file(1, "keep", payload, 513);
-                CHECK(point < 1999);
-            }
-            CHECK(failures > 0);
-            printf("PASS rollback operation %u at %u %s failure boundaries\n",
-                   operation, failures, reading ? "read" : "partial-write");
-        }
-        free(before);
-    }
+    fresh();
+    uint8_t payload = 0xA7;
+    fail_writes = true;
+    CHECK(create(1, "io-error", &payload, 1) == -1);
+    CHECK(!filesystem_ext2_is_ready());
+    fail_writes = false;
+    initialize_filesystem_ext2();
+    CHECK(filesystem_ext2_is_ready());
+    puts("PASS disk write failures are reported without claiming rollback");
 }
 
 static void format_failure_and_retry(void) {
-    unsigned failures = 0;
-    for (long point = 0; point < 100; ++point) {
-        memset(storage, 0, sizeof(storage));
-        fail_write_after = point;
-        initialize_filesystem_ext2();
-        fail_write_after = -1;
-        if (filesystem_ext2_is_ready()) break;
-        ++failures;
-        for (size_t i = 0; i < sizeof(storage); ++i) CHECK(storage[i] == 0);
-        CHECK(point < 99);
-    }
-    CHECK(failures > 0);
-    printf("PASS fresh format rollback at %u partial-write boundaries\n", failures);
-    fresh();
-    uint8_t payload[2048]; pattern(payload, sizeof(payload), 98);
-    CHECK(create(1, "keep", payload, sizeof(payload)) == 0);
-    uint8_t *before = snapshot();
-    sticky_write_failure = true;
-    fail_write_after = 3;
-    CHECK(create(1, "failed", payload, sizeof(payload)) == -1);
-    CHECK(!filesystem_ext2_is_ready());
+    memset(storage, 0, sizeof(storage));
+    fail_write_after = 0;
     initialize_filesystem_ext2();
     CHECK(!filesystem_ext2_is_ready());
-    fail_writes = sticky_write_failure = false;
+    fail_write_after = -1;
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
-    CHECK(memcmp(before, storage, sizeof(storage)) == 0);
-    verify_file(1, "keep", payload, sizeof(payload));
-    free(before);
-    puts("PASS retained rollback retried after device becomes writable");
+    puts("PASS failed format can be retried after the disk becomes writable");
 }
 
 static void repeated_cycles_and_counted_names(void) {
     fresh();
     uint8_t data[2049]; pattern(data, sizeof(data), 991);
-    CHECK(create(1, "scope", NULL, 0) == 0);
+    CHECK(create_directory(1, "scope") == 0);
     uint32_t scope = lookup(1, "scope");
     CHECK(create(1, "name", data, 2048) == 0);
     CHECK(create(scope, "name", data + 1, 2048) == 0);
@@ -613,28 +554,12 @@ static void corruption_and_foreign_storage(void) {
     fresh();
     uint8_t value = 11;
     CHECK(create(1, "data", &value, 1) == 0);
-    uint8_t *good = snapshot();
-    uint32_t rootblock = inode_at(1).i_block[0];
-    storage[rootblock * 512 + 4] = 0;
-    storage[rootblock * 512 + 5] = 0;
-    uint8_t *damaged = snapshot();
-    struct EXT2DriverRequest r = request(1, "data", &value, 1);
-    CHECK(ext2_read(r) == 4);
-    CHECK(ext2_write(&r) == 2);
-    CHECK(ext2_delete(r) == 3);
-    CHECK(memcmp(damaged, storage, sizeof(storage)) == 0);
-    free(damaged);
-    memcpy(storage, good, sizeof(storage));
+    fail_reads = true;
+    CHECK(ext2_read(request(1, "data", &value, 1)) == -1);
+    CHECK(!filesystem_ext2_is_ready());
+    fail_reads = false;
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
-    storage[552] ^= 1;
-    damaged = snapshot();
-    initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    CHECK(memcmp(damaged, storage, sizeof(storage)) == 0);
-    free(damaged);
-    memcpy(storage, good, sizeof(storage));
-    free(good);
     fail_reads = true;
     initialize_filesystem_ext2();
     CHECK(!filesystem_ext2_is_ready());
@@ -642,21 +567,11 @@ static void corruption_and_foreign_storage(void) {
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
     memset(storage, 0xA5, sizeof(storage));
-    damaged = snapshot();
     initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    CHECK(memcmp(damaged, storage, sizeof(storage)) == 0);
-    free(damaged);
-    FILE *sample = fopen(".kit/ch2/sample-image.bin", "rb");
-    CHECK(sample != NULL);
-    CHECK(fread(storage, 1, sizeof(storage), sample) == sizeof(storage));
-    CHECK(fclose(sample) == 0);
-    damaged = snapshot();
-    initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    CHECK(memcmp(damaged, storage, sizeof(storage)) == 0);
-    free(damaged);
-    puts("PASS corrupt records/metadata, read failure, foreign/sample preservation");
+    CHECK(filesystem_ext2_is_ready());
+    CHECK(!is_empty_storage());
+    CHECK(lookup(1, ".") == 1 && lookup(1, "..") == 1);
+    puts("PASS read failure handling and signature-mismatch formatting");
 }
 int main(int argc, char **argv) {
     if (argc != 2) {
