@@ -24,7 +24,7 @@ Python is needed to create the disk image as well as to run tests.
 
 ### First launch
 
-Run these commands in your host computer's terminal, not in the MariOS typing pad.
+Run these commands in your host computer's terminal.
 
 1. Open the project folder containing `Makefile`. Replace the example path with
    the location of your copy:
@@ -57,26 +57,16 @@ Run these commands in your host computer's terminal, not in the MariOS typing pa
    make run DISK_IMAGE=bin/my-new-disk.bin
    ```
 
-   Wait for the boot menu to load MariOS. The Home screen appears when startup
-   finishes. Click inside the QEMU window before using the keyboard.
+   After GRUB hands control to the kernel, click the QEMU display and type.
+   The kernel echoes characters using the loop from Book section 1.3.3 (page 60).
+   Enter advances to the next line; Backspace erases the current input without
+   erasing earlier submitted lines. Text wraps at 80 columns and scrolls when
+   the 25-row display fills. Existing Shift/Caps Lock handling comes from the
+   unchanged keyboard driver.
 
-### Using MariOS
-
-| Key | Action |
-| --- | --- |
-| F1 | Open Files to create, save, read, and delete sample data. |
-| F2 | Open the typing pad; text typed here is not saved to disk. |
-| F3 | Show the keyboard guide and explanations of unfamiliar terms. |
-| F4 | Return to Home. |
-| Esc | Return from another screen to the typing pad. |
-| Ctrl+L | In the typing pad, hold Ctrl and tap L to clear its text. |
-
-To try saving a file, press **F1**, then **N** to make a folder, **W** to save
-`hello.txt`, and **R** to read it. Press **D** to delete that file and **X** to
-remove its empty folder. You can also choose an action with Up/Down and Enter.
-
-Close the QEMU window when finished, after any file operation has completed.
-Keep the disk image to retain saved files.
+   This is the keyboard/framebuffer input example through Milestone 2, with
+   line and screen-boundary handling in the kernel. Commands are not executed;
+   the shell is covered in Book chapter 3. There are no custom menus.
 
 ### Launch again with your saved disk
 
@@ -97,9 +87,9 @@ Build and clean targets preserve disk images.
   an existing image using `DISK_IMAGE=...`.
 - **QEMU cannot open a display:** run from a graphical desktop, or configure
   graphical application support in your Linux/WSL environment.
-- **Storage unavailable:** use a fresh disk created by `make disk` or a disk
-  previously initialized by MariOS. See [Filesystem format](#filesystem-format)
-  for the bundled sample-image limitation.
+- **Filesystem initialization:** use a fresh disk created by `make disk` or a disk
+  previously initialized by MariOS. The kernel no longer displays a storage-status
+  message. See [Filesystem format](#filesystem-format) for the sample-image limitation.
 - **Paused at startup:** use `make run` for normal use. `make debug` deliberately
   waits for a debugger before running the OS.
 
@@ -108,26 +98,20 @@ paused with a GDB server on port 1234; kernel symbols are in `bin/kernel`.
 
 ## Features
 
-- Protected-mode boot, 2 MiB kernel stack, GDT/IDT, PIC interrupts, VGA text console.
-- Keyboard event queue, modifiers, navigation, Insert/Delete, Backspace, Tab,
-  and Ctrl+L to clear the console.
+- Book-style kernel initialization: GDT, PIC/IDT, keyboard and filesystem,
+  followed by the keyboard echo loop from Book section 1.3.3. No custom menus.
+- Explicit null, kernel-code and kernel-data GDT descriptors (Book section 0.3.2).
+- Protected-mode boot, 2 MiB kernel stack, interrupts and VGA framebuffer driver.
+- Keyboard event queue, modifiers and special-key decoding; unchanged by this refactor.
 - ATA PIO sector transfers with bounded polling, multi-sector I/O, and error handling.
 - Persistent filesystem creation, nested directories, file reads/writes/deletion,
   first-fit allocation, direct/single/double-indirect blocks, and storage reclamation.
-- Home screen with native text-mode cat and folder illustrations, a single title,
-  and a keyboard guide with explanations for beginners.
-- **F1 — Files:** arrows and Enter select actions; N makes a folder, W saves
-  `hello.txt`, R reads it, D deletes the file, and X removes the empty folder.
-- **F2 — Typing pad:** type and edit text. This pad does not save files or run
-  commands. Hold Ctrl and tap L to clear only the pad.
-- **F3 — Help:** key instructions and definitions of folder, disk, and repository.
-- **F4 — Home:** return to the welcome screen. Esc returns to the typing pad.
-  Your text and cursor are restored when you return from another screen.
 
-The workshop performs actual filesystem operations. Directory names start at
-`demo-000` and skip existing entries. It never adopts existing data for deletion.
-Files left on disk persist after reboot; a new session creates a new directory.
-The workshop does not yet browse directories from previous sessions.
+`kernel_setup()` is the C entry point specified in Book section 0.2.1. The GDT
+initializers fill the Book's TODOs using the values in its section 0.3.2 table.
+`initialize_idt()` enables interrupts after loading IDTR, as in section 1.2.4.
+Existing test builds still invoke the regression harness; that hook is absent
+from the normal kernel's compiled code.
 
 ## Verification
 
@@ -137,7 +121,7 @@ make test-disk     # Actual ATA transfers, errors, guards, restart persistence
 make test-baseline # GDT/IDT, interrupts, VGA, keyboard decoder and QEMU input
 make test-host     # ASan/UBSan filesystem tests and independent image checks
 make test-fs       # Filesystem operations and persistence in QEMU
-make test-boot     # Production console/workshop, reboot, rejected-image preservation
+make test-boot     # Production keyboard echo, line handling, reboot, disk preservation
 ```
 
 Evidence is retained under `bin/tests/`. Host tests cover allocation exhaustion,
