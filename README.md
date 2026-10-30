@@ -58,15 +58,15 @@ Run these commands in your host computer's terminal.
    ```
 
    After GRUB hands control to the kernel, click the QEMU display and type.
-   The kernel echoes characters using the loop from Book section 1.3.3 (page 60).
-   Enter advances to the next line; Backspace erases the current input without
-   erasing earlier submitted lines. Text wraps at 80 columns and scrolls when
-   the 25-row display fills. Existing Shift/Caps Lock handling comes from the
-   unchanged keyboard driver.
+   The kernel echoes characters using the loop from Book section 1.3.3 (page
+   60). Enter starts a new line; Backspace erases a character on the current
+   line and cannot erase earlier lines. Text wraps at 80 columns; output beyond
+   the 25-row display is not scrolled. Shift/Caps Lock handling comes from the
+   keyboard driver.
 
-   This is the keyboard/framebuffer input example through Milestone 2, with
-   line and screen-boundary handling in the kernel. Commands are not executed;
-   the shell is covered in Book chapter 3. There are no custom menus.
+   This is the keyboard/framebuffer input example through Milestone 2. Commands
+   are not executed; the shell is covered in Book chapter 3. There are no
+   custom menus.
 
 ### Launch again with your saved disk
 
@@ -102,7 +102,8 @@ paused with a GDB server on port 1234; kernel symbols are in `bin/kernel`.
   followed by the keyboard echo loop from Book section 1.3.3. No custom menus.
 - Explicit null, kernel-code and kernel-data GDT descriptors (Book section 0.3.2).
 - Protected-mode boot, 2 MiB kernel stack, interrupts and VGA framebuffer driver.
-- Keyboard event queue, modifiers and special-key decoding; unchanged by this refactor.
+- Keyboard event queue, modifiers and special-key decoding alongside the Book's
+  character-buffer interface.
 - ATA PIO sector transfers with bounded polling, multi-sector I/O, and error handling.
 - Persistent filesystem creation, nested directories, file reads/writes/deletion,
   first-fit allocation, direct/single/double-indirect blocks, and storage reclamation.
@@ -121,7 +122,7 @@ make test-disk     # Actual ATA transfers, errors, guards, restart persistence
 make test-baseline # GDT/IDT, interrupts, VGA, keyboard decoder and QEMU input
 make test-host     # ASan/UBSan filesystem tests and independent image checks
 make test-fs       # Filesystem operations and persistence in QEMU
-make test-boot     # Production keyboard echo, line handling, reboot, disk preservation
+make test-boot     # Production keyboard echo, reboot, disk preservation
 ```
 
 Evidence is retained under `bin/tests/`. Host tests cover allocation exhaustion,

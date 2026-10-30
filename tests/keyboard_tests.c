@@ -58,7 +58,22 @@ void keyboard_decoder_tests(void (*check)(bool, const char *)) {
     feed(KEY_CAPS_LOCK, true); next(); feed(KEY_CAPS_LOCK, true); next();
     verify(!(keyboard_get_modifiers() & KEY_MOD_CAPS), "FAIL repeated lock toggled twice");
     feed(KEY_CAPS_LOCK, false); next();
-    feed(KEY_RIGHT_CTRL, true); next(); character(0x2E, 3); character(KEY_SPACE, 0);
+    char ctrl_byte = 0;
+    get_keyboard_buffer(&ctrl_byte);
+    feed(KEY_RIGHT_CTRL, true); next();
+    feed(0x2E, true);
+    event = next();
+    verify(event.pressed && event.key == 0x2E && !event.has_character,
+           "FAIL Ctrl+character suppression");
+    ctrl_byte = 0x7F;
+    get_keyboard_buffer(&ctrl_byte);
+    verify(ctrl_byte == 0, "FAIL Ctrl+character reached legacy buffer");
+    feed(0x2E, false); next();
+    feed(KEY_SPACE, true);
+    event = next();
+    verify(event.pressed && event.key == KEY_SPACE && !event.has_character,
+           "FAIL Ctrl+Space suppression");
+    feed(KEY_SPACE, false); next();
     feed(KEY_RIGHT_CTRL, false); next();
     feed(KEY_RIGHT_ALT, true); next(); feed(0x2D, true); event = next();
     verify(!event.has_character && (event.modifiers & KEY_MOD_RALT), "FAIL Alt text suppression");
@@ -110,6 +125,26 @@ void keyboard_decoder_tests(void (*check)(bool, const char *)) {
     char byte = 0;
     get_keyboard_buffer(&byte); verify(byte == 'a', "FAIL legacy character API");
     get_keyboard_buffer(&byte); verify(byte == 0, "FAIL legacy empty API");
+    drain();
+    feed(0x1E, true); feed(0x30, true);
+    get_keyboard_buffer(&byte); verify(byte == 'b', "FAIL latest character buffer");
+    get_keyboard_buffer(&byte); verify(byte == 0, "FAIL cleared character buffer");
+    event = next();
+    verify(event.key == 0x1E && event.character == 'a',
+           "FAIL character getter consumed event FIFO");
+    event = next();
+    verify(event.key == 0x30 && event.character == 'b',
+           "FAIL event FIFO independent of character getter");
+    feed(0x1E, false); feed(0x30, false);
+    drain();
+    feed(KEY_BACKSPACE, true);
+    get_keyboard_buffer(&byte);
+    verify(byte == '\b', "FAIL legacy Backspace character");
+    event = next();
+    verify(event.key == KEY_BACKSPACE && event.has_character &&
+           event.character == '\b', "FAIL Backspace event character");
+    feed(KEY_BACKSPACE, false);
+    next();
     verify(keyboard_get_modifiers() == 0, "FAIL decoder left modifiers active");
     __asm__ volatile("sti" : : : "memory");
 }
@@ -124,7 +159,7 @@ void keyboard_qmp_tests(void (*check)(bool, const char *)) {
         {0x1E, 0, 'a', true}, {0x1E, KEY_MOD_LSHIFT, 'A', true},
         {0x02, KEY_MOD_RSHIFT, '!', true}, {0x1E, KEY_MOD_CAPS, 'A', true},
         {0x1E, KEY_MOD_CAPS | KEY_MOD_LSHIFT, 'a', true}, {0x1E, 0, 'a', true},
-        {0x2E, KEY_MOD_LCTRL, 3, true}, {KEY_SPACE, KEY_MOD_RCTRL, 0, true},
+        {0x2E, KEY_MOD_LCTRL, 0, false}, {KEY_SPACE, KEY_MOD_RCTRL, 0, false},
         {0x2D, KEY_MOD_LALT, 0, false}, {0x2D, KEY_MOD_RALT, 0, false},
         {KEY_KP_7, KEY_MOD_NUM, '7', true}, {KEY_KP_7, KEY_MOD_NUM | KEY_MOD_LSHIFT, 0, false},
         {KEY_KP_ENTER, KEY_MOD_NUM, '\n', true}, {KEY_KP_DIVIDE, KEY_MOD_NUM, '/', true},

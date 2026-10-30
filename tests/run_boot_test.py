@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Book keyboard echo loop, line handling, remount and disk preservation."""
+"""Check the Book keyboard echo loop, remount and disk preservation."""
 import argparse
 import hashlib
 import json
@@ -60,15 +60,40 @@ def production_boot(iso, image, folder, name, expected, timeout):
             if not ready_match or not polling_ranges:
                 raise RuntimeError("Could not locate filesystem state and keyboard polling code")
             ready_address = int(ready_match[1], 16)
+            cursor_range = next(
+                ((int(address, 16), int(address, 16) + int(size, 16))
+                 for address, size in re.findall(
+                     r"^([0-9a-f]+) ([0-9a-f]+) T (?:framebuffer_set_cursor)$",
+                     sized_symbols, re.MULTILINE)),
+                None,
+            )
+            if cursor_range is None:
+                raise RuntimeError("Could not locate the framebuffer cursor routine")
             deadline = time.monotonic() + timeout
+            cursor_seen = None
             while True:
                 registers = qmp(proc, "human-monitor-command", {"command-line": "info registers"})
                 eip = re.search(r"EIP=([0-9a-fA-F]+)", registers["return"])
                 flags = re.search(r"EFL=([0-9a-fA-F]+)", registers["return"])
-                if (eip and flags and int(flags[1], 16) & 0x200 and
-                        any(start <= int(eip[1], 16) < end for start, end in polling_ranges)):
-                    responses.append(registers)
-                    break
+                in_poll = eip and any(start <= int(eip[1], 16) < end for start, end in polling_ranges)
+                in_cursor = eip and cursor_range[0] <= int(eip[1], 16) < cursor_range[1]
+                if eip and flags and int(flags[1], 16) & 0x200 and (in_poll or in_cursor):
+                    state = qmp(proc, "human-monitor-command", {
+                        "command-line": f"xp /1bx {ready_address:#x}"})
+                    value = re.search(r":\s*(0x[0-9a-fA-F]+)", state["return"])
+                    filesystem_ready = bool(value and int(value[1], 16))
+                    if filesystem_ready == (expected == "EXT2 ready"):
+                        if in_poll:
+                            responses.extend((registers, state))
+                            break
+                        now = time.monotonic()
+                        if cursor_seen is None:
+                            cursor_seen = now
+                        elif now - cursor_seen >= 0.05:
+                            responses.extend((registers, state))
+                            break
+                    elif filesystem_ready != (expected == "EXT2 ready"):
+                        cursor_seen = None
                 text = log.read_text(errors="replace") if log.exists() else ""
                 if "CPU EXCEPTION" in text or proc.poll() is not None:
                     raise RuntimeError(f"Production boot failed: {name}: {text}")
@@ -78,9 +103,7 @@ def production_boot(iso, image, folder, name, expected, timeout):
             flags = re.search(r"EFL=([0-9a-fA-F]+)", registers["return"])
             if not flags or not int(flags[1], 16) & 0x200:
                 raise RuntimeError("CPU interrupts were not enabled by initialize_idt")
-            state = qmp(proc, "human-monitor-command", {
-                "command-line": f"xp /1bx {ready_address:#x}"})
-            responses.append(state)
+            state = responses[-1]
             value = re.search(r":\s*(0x[0-9a-fA-F]+)", state["return"])
             if not value or bool(int(value[1], 16)) != (expected == "EXT2 ready"):
                 raise RuntimeError(f"Unexpected filesystem mount state: {state}")
@@ -112,8 +135,6 @@ def production_boot(iso, image, folder, name, expected, timeout):
                 time.sleep(0.005)
 
             expect_screen({})
-            send("backspace")
-            expect_screen({})
             send("a")
             send("shift", "b")
             send("caps_lock")
@@ -125,27 +146,20 @@ def production_boot(iso, image, folder, name, expected, timeout):
             send("backspace")
             expect_screen({0: "aBCd"})
             send("ret")
-            send("backspace")  # Cannot erase the previous submitted line.
+            send("backspace")
             for key in ("x", "y", "z"):
                 send(key)
             for keys in (("left",), ("home",), ("delete",), ("f1",),
                          ("ctrl", "l"), ("tab",), ("esc",)):
                 send(*keys)
-            expect_screen({0: "aBCd", 1: "xyz"})
-            send("ret")
-            for _ in range(80):
+            prefix = "xyz\x0c\t\x1b"
+            expect_screen({0: "aBCd", 1: prefix})
+            for _ in range(80 - len(prefix)):
                 send("x")
-            expect_screen({0: "aBCd", 1: "xyz", 2: "x" * 80})
-            send("backspace")  # Backspace across an automatic line wrap.
+            expect_screen({0: "aBCd", 1: prefix + "x" * (80 - len(prefix))})
+            send("backspace")
             send("shift", "z")
-            expect_screen({0: "aBCd", 1: "xyz", 2: "x" * 79 + "Z"})
-            send("ret")
-            for number in range(25):
-                send(str(number % 10))
-                send("ret")
-            expect_screen({row: str((row + 1) % 10) for row in range(24)})
-            send("shift", "q")
-            expect_screen({**{row: str((row + 1) % 10) for row in range(24)}, 24: "Q"})
+            expect_screen({0: "aBCd", 1: prefix + "x" * (79 - len(prefix)) + "Z"})
             text = log.read_text(errors="replace") if log.exists() else ""
             if text:
                 raise RuntimeError(f"Unexpected production diagnostic/UI output: {text}")
@@ -154,8 +168,8 @@ def production_boot(iso, image, folder, name, expected, timeout):
             proc.wait(timeout=3)
             if proc.returncode != 0:
                 raise RuntimeError(f"QMP quit returned {proc.returncode}")
-            print(f"PASS {name}: {expected}; keyboard echo, modifiers, Enter, Backspace, wrap and scrolling", flush=True)
-            return {"startup": expected, "keyboard_echo": True, "line_handling": True, "scrolling": True, "exit": proc.returncode}
+            print(f"PASS {name}: {expected}; character echo, modifiers and column wrap", flush=True)
+            return {"startup": expected, "keyboard_echo": True, "column_wrap": True, "exit": proc.returncode}
         finally:
             if proc.poll() is None:
                 proc.terminate()

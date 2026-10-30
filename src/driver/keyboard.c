@@ -141,18 +141,16 @@ uint32_t keyboard_get_dropped_events(void) {
 
 void get_keyboard_buffer(char *buf) {
     if (buf == 0) return;
-    *buf = 0;
-    struct KeyboardEvent event;
-    while (keyboard_read_event(&event)) {
-        if (event.has_character && event.character != 0) {
-            *buf = (char)event.character;
-            break;
-        }
-    }
+    uint32_t flags = keyboard_irq_save();
+    *buf = keyboard_state.keyboard_buffer;
+    keyboard_state.keyboard_buffer = 0;
+    keyboard_irq_restore(flags);
 }
 
 static void enqueue(struct KeyboardEvent event) {
     if (!keyboard_state.keyboard_input_on) return;
+    if (event.pressed && event.has_character && event.character != 0)
+        keyboard_state.keyboard_buffer = (char)event.character;
     if (queued == KEYBOARD_EVENT_CAPACITY) { ++dropped; return; }
     events[head] = event;
     head = (head + 1) % KEYBOARD_EVENT_CAPACITY;
@@ -177,7 +175,8 @@ static void translate(struct KeyboardEvent *event) {
     uint16_t key = event->key;
     bool shift = (modifiers & KEY_MOD_SHIFT) != 0;
     uint8_t c = 0;
-    if (key == KEY_KP_ENTER) c = '\n';
+    if (key == KEY_BACKSPACE) c = '\b';
+    else if (key == KEY_ENTER || key == KEY_KP_ENTER) c = '\n';
     else if (key == KEY_KP_DIVIDE) c = '/';
     else if (key >= KEY_KP_7 && key <= KEY_KP_DECIMAL) {
         if (key == KEY_KP_PLUS || key == KEY_KP_MINUS ||
@@ -190,20 +189,7 @@ static void translate(struct KeyboardEvent *event) {
             if (shift != ((modifiers & KEY_MOD_CAPS) != 0)) c -= 'a' - 'A';
         } else if (shift && shifted[key]) c = (uint8_t)shifted[key];
     }
-    event->has_character = c != 0;
-    if (modifiers & KEY_MOD_CTRL) {
-        if (c >= 'a' && c <= 'z') c -= 'a' - 1;
-        else if (c >= 'A' && c <= 'Z') c -= 'A' - 1;
-        else if (c == ' ' || c == '@' || c == '2') {
-            c = 0;
-            event->has_character = true;
-        } else if (c == '[' || c == '{') c = 27;
-        else if (c == '\\' || c == '|') c = 28;
-        else if (c == ']' || c == '}') c = 29;
-        else if (c == '^' || c == '6') c = 30;
-        else if (c == '_' || c == '-') c = 31;
-        else if (c == '?' || key == KEY_BACKSPACE) c = 127;
-    }
+    event->has_character = c != 0 && !(modifiers & KEY_MOD_CTRL);
     /* Alt/Meta shortcuts are events, not accidental plain-text input. */
     if (modifiers & (KEY_MOD_ALT | KEY_MOD_META)) event->has_character = false;
     event->character = c;
@@ -266,4 +252,3 @@ void keyboard_isr(void) {
     service_leds();
     pic_ack(IRQ_KEYBOARD);
 }
-

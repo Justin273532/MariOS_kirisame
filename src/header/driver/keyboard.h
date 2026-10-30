@@ -57,7 +57,7 @@ enum KeyboardModifier {
 struct KeyboardEvent {
     uint16_t key;
     uint16_t modifiers; /* Snapshot after this press/release. */
-    uint8_t character;  /* US ASCII; Ctrl+Space can produce NUL. */
+    uint8_t character;  /* US ASCII when has_character is true. */
     bool has_character;
     bool pressed;
     bool repeat;
@@ -75,13 +75,10 @@ struct KeyboardDriverState {
 void keyboard_state_activate(void);
 void keyboard_state_deactivate(void);
 
-/* Legacy character-only API. Returns zero when no printable/control character
- * is queued; special-key events and NUL characters require keyboard_read_event.
- * Both functions consume from the SAME FIFO; avoid mixing consumers.
- */
+/* Reads and clears the latest non-NUL character received by the keyboard. */
 void get_keyboard_buffer(char *buf);
 
-/* Nonblocking single-consumer event FIFO. */
+/* Nonblocking event FIFO, independent of the legacy character buffer. */
 bool keyboard_read_event(struct KeyboardEvent *event);
 uint16_t keyboard_get_modifiers(void);
 /* Cumulative counter; overflow drops newest events but updates key state. */

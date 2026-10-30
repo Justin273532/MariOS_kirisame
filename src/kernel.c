@@ -14,8 +14,8 @@ extern void kernel_test_run(void);
 void kernel_setup(void) {
     load_gdt(&_gdt_gdtr);
     pic_remap();
-    activate_keyboard_interrupt();
     initialize_idt();
+    activate_keyboard_interrupt();
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
     keyboard_state_activate();
@@ -24,50 +24,27 @@ void kernel_setup(void) {
 #else
     initialize_filesystem_ext2();
 #endif
-    /* Book 1.3.3 (p. 60): consume keyboard characters and echo to VGA.
-     * Handle line endings and screen bounds here, outside the drivers.
-     */
-    int row = 0, col = 0;
-    int line_start = 0;
+    /* Book 1.3.3 (p. 60): echo input and handle basic line editing. */
+    uint32_t cursor = 0;
+    uint32_t line_start = 0;
     while (true) {
         char c;
         get_keyboard_buffer(&c);
-        if (!c)
-            continue;
-
-        if (c == '\n') {
-            ++row;
-            col = 0;
-            line_start = row * 80;
-        } else if (c == '\b') {
-            if (row * 80 + col > line_start) {
-                if (col == 0) {
-                    --row;
-                    col = 80;
+        if (c) {
+            if (c == '\n') {
+                if (cursor < 80 * 25)
+                    cursor = ((cursor / 80) + 1) * 80;
+                line_start = cursor;
+            } else if (c == '\b') {
+                if (cursor > line_start) {
+                    --cursor;
+                    framebuffer_write(cursor / 80, cursor % 80, ' ', 0xF, 0);
                 }
-                --col;
-                framebuffer_write(row, col, ' ', 0xF, 0);
+            } else if (cursor < 80 * 25) {
+                framebuffer_write(cursor / 80, cursor % 80, c, 0xF, 0);
+                ++cursor;
             }
-        } else if (c >= ' ' && c <= '~') {
-            framebuffer_write(row, col, c, 0xF, 0);
-            if (++col >= 80) {
-                ++row;
-                col = 0;
-            }
-        } else {
-            continue;
         }
-
-        if (row >= 25) {
-            /* Text scrolling uses the framebuffer, as described in Book 1.1. */
-            volatile uint16_t *video = (volatile uint16_t *)FRAMEBUFFER_MEMORY_OFFSET;
-            for (int i = 0; i < 24 * 80; ++i)
-                video[i] = video[i + 80];
-            for (int i = 0; i < 80; ++i)
-                framebuffer_write(24, i, ' ', 0xF, 0);
-            row = 24;
-            line_start = line_start >= 80 ? line_start - 80 : 0;
-        }
-        framebuffer_set_cursor(row, col);
+        framebuffer_set_cursor(cursor / 80, cursor % 80);
     }
 }
