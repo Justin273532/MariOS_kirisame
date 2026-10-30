@@ -36,7 +36,7 @@ extern struct IDTR _idt_idtr;
 
 void set_interrupt_gate(uint8_t int_vector, void *handler_address,
                         uint16_t gdt_seg_selector, uint8_t privilege);
-/* The caller enables CPU interrupts only after its drivers are ready. */
+/* Load IDTR and enable CPU interrupts, as in Book section 1.2.4. */
 void initialize_idt(void);
 
 #endif
