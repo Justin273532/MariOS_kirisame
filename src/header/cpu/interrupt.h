@@ -143,18 +143,15 @@ void pic_remap(void);
  * Main interrupt handler when any interrupt / exception is raised.
  * DO NOT CALL THIS FUNCTION.
  * 
- * This function will be called first if any INT 0x00 - 0x40 is raised, 
+ * This function will be called first if any INT 0x00 - 0x3F is raised,
  * and will call proper ISR for respective interrupt / exception.
  * 
  * If inter-privilege interrupt raised, SS and ESP is automatically out of main_interrupt_handler()
- * parameter. Can be checked with ((int*) info) + 4 for user $esp, 5 for user $ss
+ * parameter. Inter-privilege stack handling is introduced after Milestone 2.
  * 
  * Again, this function is not for normal function call, all parameter will be automatically set when interrupt is called.
  * @param frame Information about CPU during interrupt is raised
  */
 void main_interrupt_handler(struct InterruptFrame frame);
-
-/* A software-interrupt regression counter; vector 0x30 is reserved for it. */
-extern volatile uint32_t interrupt_test_count;
 
 #endif

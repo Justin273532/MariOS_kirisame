@@ -24,7 +24,8 @@ void kernel_setup(void) {
 #else
     initialize_filesystem_ext2();
 #endif
-    /* Book 1.3.3 (p. 60): echo input and handle basic line editing. */
+    /* Book 1.3.3 (p. 60): character echo. Enter/Backspace handling
+     * stays here, outside the keyboard ISR and framebuffer driver. */
     uint32_t cursor = 0;
     uint32_t line_start = 0;
     while (true) {
@@ -44,7 +45,7 @@ void kernel_setup(void) {
                 framebuffer_write(cursor / 80, cursor % 80, c, 0xF, 0);
                 ++cursor;
             }
+            framebuffer_set_cursor(cursor / 80, cursor % 80);
         }
-        framebuffer_set_cursor(cursor / 80, cursor % 80);
     }
 }

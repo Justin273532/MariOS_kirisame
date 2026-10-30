@@ -34,6 +34,7 @@ struct IDTR {
 extern void *isr_stub_table[ISR_STUB_TABLE_LIMIT];
 extern struct IDTR _idt_idtr;
 
+/* Install a 32-bit interrupt gate for the vector, selector and DPL. */
 void set_interrupt_gate(uint8_t int_vector, void *handler_address,
                         uint16_t gdt_seg_selector, uint8_t privilege);
 /* Load IDTR and enable CPU interrupts, as in Book section 1.2.4. */

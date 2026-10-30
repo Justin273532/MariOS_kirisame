@@ -3,12 +3,10 @@
 #include "header/driver/keyboard.h"
 
 _Static_assert(sizeof(struct CPURegister) == 48, "ISR register frame size");
-_Static_assert(sizeof(struct InterruptFrame) == 68, "ISR frame copied by assembly");
+_Static_assert(sizeof(struct InterruptFrame) == 68, "ISR frame size");
 _Static_assert(offsetof(struct InterruptFrame, int_number) == 48, "ISR vector offset");
 _Static_assert(offsetof(struct CPURegister, stack.ebp) == 8, "PUSHAD EBP offset");
 _Static_assert(offsetof(struct CPURegister, stack.esp) == 12, "PUSHAD ESP offset");
-
-volatile uint32_t interrupt_test_count;
 
 void io_wait(void) {
     out(0x80, 0);
@@ -51,17 +49,6 @@ void main_interrupt_handler(struct InterruptFrame frame) {
     } else if (frame.int_number >= PIC1_OFFSET &&
                frame.int_number < PIC2_OFFSET + 8) {
         pic_ack(frame.int_number - PIC1_OFFSET);
-    } else if (frame.int_number == 0x30) {
-        ++interrupt_test_count;
-    } else if (frame.int_number < 32) {
-        static const char message[] = "CPU EXCEPTION 0x";
-        static const char hex[] = "0123456789ABCDEF";
-        for (uint32_t i = 0; i < sizeof(message) - 1; ++i)
-            out(0xE9, message[i]);
-        out(0xE9, hex[(frame.int_number >> 4) & 15]);
-        out(0xE9, hex[frame.int_number & 15]);
-        out(0xE9, '\n');
-        for (;;)
-            __asm__ volatile("cli; hlt");
     }
+    /* Other vectors return through IRET, including Book 1.2.4's int $0x4. */
 }

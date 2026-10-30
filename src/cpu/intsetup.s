@@ -3,77 +3,149 @@ section .text
 extern main_interrupt_handler
 global isr_stub_table
 
+; Generic handler section for interrupt
 call_generic_handler:
-    ; Four dword segment slots, then PUSHAD's edi,esi,ebp,esp,ebx,edx,ecx,eax.
+    ; Expected stack state at this label
+    ; [esp + 24] ss  (Only for inter-privilege)
+    ; [esp + 20] esp (Only for inter-privilege)
+    ; [esp + 16] eflags
+    ; [esp + 12] cs
+    ; [esp + 8 ] eip
+    ; [esp + 4 ] error code
+    ; [esp + 0 ] int_number
+
+    ; Segment registers, CPURegister.segment
     push ds
-    and dword [esp], 0xFFFF
     push es
-    and dword [esp], 0xFFFF
     push fs
-    and dword [esp], 0xFFFF
     push gs
-    and dword [esp], 0xFFFF
+
+    ; Push general purpose & index register with this order:
+    ; eax, ecx, edx, ebx, original esp, ebp, esi, edi
+    ; CPURegister.general & CPURegister.index
     pushad
 
+    ; Set segment registers to kernel data before handling interrupt
+    push eax
     mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
-    cld
+    pop eax
 
-    ; The interrupted stack can have arbitrary alignment. Pass a copy of the
-    ; complete 68-byte InterruptFrame by value on a 16-byte aligned C stack.
-    ; EBP is callee-saved and points to the original saved register frame.
-    mov ebp, esp
-    sub esp, 68
-    and esp, -16
-    mov edi, esp
-    mov esi, ebp
-    mov ecx, 17
-    rep movsd
+    ; Call the C function
     call main_interrupt_handler
-    mov esp, ebp
 
+    ; Restore general-purpose & index register
     popad
+
+    ; Restore segment registers
     pop gs
     pop fs
     pop es
     pop ds
+
+    ; Restore the esp (interrupt number & error code)
     add esp, 8
-    ; IRET restores the interrupted IF and DF bits; do not enable IRQs early.
+
+    ; Return to the code that got interrupted
+    ; at this point, stack should be structured like this
+    ; [esp], [esp+4], [esp+8]
+    ;   eip,   cs,    eflags
+    ; Improper value will cause invalid return address & register
+    sti
     iret
 
+
+
+; Macro for creating interrupt handler that only push interrupt number
+; Stack will have these value that pushed automatically by CPU
+; [esp + 20] ss  (Only for inter-privilege)
+; [esp + 16] esp (Only for inter-privilege)
+; [esp + 12] eflags
+; [esp + 8 ] cs
+; [esp + 4 ] eip
+; [esp + 0 ] error code
 %macro no_error_code_interrupt_handler 1
 interrupt_handler_%1:
-    push dword 0
-    push dword %1
-    jmp call_generic_handler
+    push    dword 0                 ; push 0 as error code
+    push    dword %1                ; push the interrupt number
+    jmp     call_generic_handler    ; jump to the common handler
 %endmacro
 
 %macro error_code_interrupt_handler 1
 interrupt_handler_%1:
-    push dword %1
-    jmp call_generic_handler
+    push    dword %1
+    jmp     call_generic_handler
 %endmacro
 
-%assign i 0
-%rep 64
-%if i = 8 || i = 10 || i = 11 || i = 12 || i = 13 || i = 14 || i = 17 || i = 21 || i = 29 || i = 30
-    error_code_interrupt_handler i
-%else
-    no_error_code_interrupt_handler i
-%endif
+; CPU exception handlers
+no_error_code_interrupt_handler 0  ; 0x0  - Division by zero
+no_error_code_interrupt_handler 1  ; 0x1  - Debug Exception
+no_error_code_interrupt_handler 2  ; 0x2  - NMI, Non-Maskable Interrupt
+no_error_code_interrupt_handler 3  ; 0x3  - Breakpoint Exception
+no_error_code_interrupt_handler 4  ; 0x4  - INTO Overflow
+no_error_code_interrupt_handler 5  ; 0x5  - Out of Bounds
+no_error_code_interrupt_handler 6  ; 0x6  - Invalid Opcode
+no_error_code_interrupt_handler 7  ; 0x7  - Device Not Available
+error_code_interrupt_handler    8  ; 0x8  - Double Fault
+no_error_code_interrupt_handler 9  ; 0x9  - Deprecated
+error_code_interrupt_handler    10 ; 0xA  - Invalid TSS
+error_code_interrupt_handler    11 ; 0xB  - Segment Not Present
+error_code_interrupt_handler    12 ; 0xC  - Stack-Segment Fault
+error_code_interrupt_handler    13 ; 0xD  - General Protection Fault
+error_code_interrupt_handler    14 ; 0xE  - Page Fault
+no_error_code_interrupt_handler 15 ; 0xF  - Reserved
+no_error_code_interrupt_handler 16 ; 0x10 - x87 Floating-Point Exception
+error_code_interrupt_handler    17 ; 0x11 - Alignment Check Exception
+no_error_code_interrupt_handler 18 ; 0x12 - Machine Check Exception
+no_error_code_interrupt_handler 19 ; 0x13 - SIMD Floating-Point Exception
+no_error_code_interrupt_handler 20 ; 0x14 - Virtualization Exception
+no_error_code_interrupt_handler 21 ; 0x15 - Control Protection Exception
+no_error_code_interrupt_handler 22 ; 0x16 - Reserved
+no_error_code_interrupt_handler 23 ; 0x17 - Reserved
+no_error_code_interrupt_handler 24 ; 0x18 - Reserved
+no_error_code_interrupt_handler 25 ; 0x19 - Reserved
+no_error_code_interrupt_handler 26 ; 0x1A - Reserved
+no_error_code_interrupt_handler 27 ; 0x1B - Reserved
+no_error_code_interrupt_handler 28 ; 0x1C - Hypervisor Injection Exception
+no_error_code_interrupt_handler 29 ; 0x1D - VMM Communication Exception
+error_code_interrupt_handler    30 ; 0x1E - Security Exception
+no_error_code_interrupt_handler 31 ; 0x1F - Reserved
+
+; User defined interrupt handler
+; Assuming PIC1 & PIC2 offset is 0x20 and 0x28
+; 32 - 0x20 - IRQ0:  Programmable Interval Timer
+; 33 - 0x21 - IRQ1:  Keyboard
+; 34 - 0x22 - IRQ2:  PIC Cascade, used internally
+; 35 - 0x23 - IRQ3:  COM2, if enabled
+; 36 - 0x24 - IRQ4:  COM1, if enabled
+; 37 - 0x25 - IRQ5:  LPT2, if enabled
+; 38 - 0x26 - IRQ6:  Floppy Disk
+; 39 - 0x27 - IRQ7:  LPT1
+
+; 40 - 0x28 - IRQ8:  CMOS real-time clock
+; 41 - 0x29 - IRQ9:  Free
+; 42 - 0x2A - IRQ10: Free
+; 43 - 0x2B - IRQ11: Free
+; 44 - 0x2C - IRQ12: PS2 Mouse
+; 45 - 0x2D - IRQ13: Coprocessor
+; 46 - 0x2E - IRQ14: Primary ATA Hard Disk
+; 47 - 0x2F - IRQ15: Secondary ATA Hard Disk
+%assign i 32
+%rep    32
+no_error_code_interrupt_handler i
 %assign i i+1
 %endrep
 
-section .rodata
-align 4
+
+
+; ISR stub table, useful for reducing code repetition
 isr_stub_table:
-%assign i 0
-%rep 64
+    %assign i 0
+    %rep    64
     dd interrupt_handler_%+i
-%assign i i+1
-%endrep
-
+    %assign i i+1
+    %endrep
 section .note.GNU-stack noalloc noexec nowrite progbits
