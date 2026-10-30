@@ -58,8 +58,7 @@ Run these commands in your host computer's terminal.
    ```
 
    After GRUB hands control to the kernel, click the QEMU display and type.
-   The kernel uses the character echo interface from Book section 1.3.3 (page
-   60), with Enter/Backspace processing in the kernel. Enter starts a new line; Backspace erases a character on the current
+   The kernel uses the character echo interface, with Enter/Backspace processing in the kernel. Enter starts a new line; Backspace erases a character on the current
    line and cannot erase earlier lines. Text wraps at 80 columns; output beyond
    the 25-row display is not scrolled. Shift/Caps Lock handling comes from the
    keyboard driver.
@@ -105,20 +104,15 @@ For another disk, change `debugServerArgs` in `.vscode/launch.json`.
 ## Features
 
 - Book-style kernel initialization: GDT, PIC/IDT, keyboard and filesystem,
-  followed by the keyboard echo loop from Book section 1.3.3. No custom menus.
-- Explicit null, kernel-code and kernel-data GDT descriptors (Book section 0.3.2).
+  followed by the keyboard echo loop.
 - Protected-mode boot, 2 MiB kernel stack, interrupts and VGA framebuffer driver.
-- Keyboard event queue, modifiers and special-key decoding alongside the Book's
-  character-buffer interface.
-- Blocking ATA PIO sector transfers using the listing in Book section 2.1.
+- Keyboard event queue, modifiers and special-key decoding.
+- Blocking ATA PIO sector transfers.
 - Persistent filesystem creation, nested directories, file reads/writes/deletion,
   first-fit allocation, direct/single/double-indirect blocks, and storage reclamation.
 
-`kernel_setup()` is the C entry point specified in Book section 0.2.1. The GDT
-initializers fill the Book's TODOs using the values in its section 0.3.2 table.
-`initialize_idt()` enables interrupts after loading IDTR, as in section 1.2.4.
-Existing test builds still invoke the regression harness; that hook is absent
-from the normal kernel's compiled code.
+`kernel_setup()` is the C entry point.
+`initialize_idt()` enables interrupts after loading IDTR.
 
 ## Verification
 
@@ -153,20 +147,9 @@ not preserve or migrate other disk formats. If the signature matches but the
 metadata is invalid or incompatible, initialization fails without formatting.
 
 The bundled `.kit/ch2/sample-image.bin` has SHA-256
-`a24cb83c234b6f51944b2fe70185a445ead6e8f45ac6101398eee40ff20e48cb`.
+`e805214e2f75f9775e968bb2992a4d56a2719e65dc2a812d81271c028714bd7f`.
 It uses a layout incompatible with this implementation despite having the same
 signature, so it is refused without modification. The boot test verifies this
 behavior on a disposable copy.
 
 Metadata is persisted, but there is no journal or power-loss atomicity guarantee.
-
-## Book scope and verification map
-
-The target is Chapters 0–2 (Milestone 2). Paging, user mode, inserter, shell,
-processes and scheduling are not added to the production build. Original `.kit`
-files remain reference templates, including the later chapters.
-
-See [the per-file Book mapping and verification report](docs/milestone2-book-alignment.md)
-for the branch baseline, exact contracts, reference inconsistencies and test evidence.
-The PDF contains TODOs and implementation choices; this project does not claim
-that every source line is a verbatim listing from the PDF.
