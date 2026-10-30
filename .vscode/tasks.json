@@ -2,11 +2,11 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "type": "cppbuild",
+            "type": "process",
             "label": "Build OS",
             "command": "make",
             "args": [
-                "build",
+                "build"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -14,37 +14,10 @@
             "group": {
                 "kind": "build",
                 "isDefault": true
-            }
-        },
-        {
-            "type": "shell",
-            "label": "Launch QEMU",
-            "command": "qemu-system-i386 -s -S -boot d -drive file=storage.bin,format=raw,if=ide,index=0,media=disk -cdrom OS2025.iso",
-            "isBackground": true,
-            "dependsOn": "Build OS",
-            "options": {
-                "cwd": "${workspaceFolder}/bin"
             },
-            "problemMatcher": {
-                "pattern": [
-                    {
-                        "regexp": ".",
-                        "file": 1,
-                        "location": 2,
-                        "message": 3
-                    }
-                ],
-                "background": {
-                    "activeOnStart": true,
-                    "beginsPattern": ".",
-                    "endsPattern": ".",
-                }
-            }
-        },
-        {
-            "type": "shell",
-            "label": "Exit QEMU",
-            "command": "pkill -f qemu || test $? -eq 1"
+            "problemMatcher": [
+                "$gcc"
+            ]
         }
-    ],
+    ]
 }

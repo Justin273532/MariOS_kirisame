@@ -13,9 +13,11 @@ OBJ_DIR := $(BUILD_DIR)/obj
 KERNEL := $(BUILD_DIR)/kernel
 ISO := $(BUILD_DIR)/$(ISO_NAME).iso
 
+# The Chapter 1 stub passes its saved frame directly on a 4-byte stack.
 CFLAGS := -std=gnu11 -m32 -g -O2 -Wall -Wextra -Werror -ffreestanding \
           -fshort-wchar -fno-builtin -fno-stack-protector -fno-pie \
           -fno-asynchronous-unwind-tables -mno-sse -mno-mmx \
+          -mpreferred-stack-boundary=2 -mincoming-stack-boundary=2 \
           -MMD -MP -Isrc -DKERNEL_TEST_MODE=$(TEST_MODE)
 AFLAGS := -f elf32 -g -F dwarf
 LFLAGS := -T src/linker.ld -melf_i386
@@ -50,7 +52,7 @@ $(ISO): $(KERNEL) src/menu.lst other/grub1
 	@mkdir -p $(BUILD_DIR)/iso-stage/boot/grub
 	cp $(KERNEL) $(BUILD_DIR)/iso-stage/boot/kernel
 	cp src/menu.lst other/grub1 $(BUILD_DIR)/iso-stage/boot/grub/
-	genisoimage -quiet -R -b boot/grub/grub1 -no-emul-boot -boot-load-size 4 \
+	genisoimage -quiet -R -A os -input-charset utf8 -b boot/grub/grub1 -no-emul-boot -boot-load-size 4 \
 		-boot-info-table -o $@ $(BUILD_DIR)/iso-stage
 
 disk:
@@ -58,15 +60,15 @@ disk:
 
 run: all
 	@test -f "$(DISK_IMAGE)" || { echo 'Create a NEW image explicitly with make disk first.'; exit 1; }
-	qemu-system-i386 -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
+	qemu-system-i386 -boot d -drive "file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk" -cdrom "$(ISO)"
 
 debug: all
 	@test -f "$(DISK_IMAGE)" || { echo 'Create a NEW image explicitly with make disk first.'; exit 1; }
-	qemu-system-i386 -s -S -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
+	qemu-system-i386 -s -S -boot d -drive "file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk" -cdrom "$(ISO)"
 
 # Clean only generated build outputs. Persistent disks and test evidence survive.
 clean:
-	python3 tools/clean_build.py
+	python3 tools/clean_build.py "$(OUTPUT_FOLDER)" "$(ISO_NAME)"
 
 test-disk:
 	$(MAKE) TEST_MODE=1 iso
