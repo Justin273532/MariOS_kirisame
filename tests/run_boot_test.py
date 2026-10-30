@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production console/workshop, remount, and refused-disk preservation."""
+"""Check the Book keyboard echo loop, line handling, remount and disk preservation."""
 import argparse
 import hashlib
 import json
@@ -47,150 +47,115 @@ def production_boot(iso, image, folder, name, expected, timeout):
             if "QMP" not in greeting:
                 raise RuntimeError(f"Unexpected QMP greeting: {greeting}")
             qmp(proc, "qmp_capabilities")
+            # Observe the real ELF and guest state without adding boot messages
+            # or test-only instructions to the production kernel.
+            kernel = iso.parent / "kernel"
+            symbols = subprocess.check_output(["nm", "-n", str(kernel)], text=True)
+            ready_match = re.search(r"^([0-9a-f]+) b ready$", symbols, re.MULTILINE)
+            sized_symbols = subprocess.check_output(["nm", "-S", str(kernel)], text=True)
+            polling_ranges = [(int(address, 16), int(address, 16) + int(size, 16))
+                              for address, size in re.findall(
+                                  r"^([0-9a-f]+) ([0-9a-f]+) T (?:get_keyboard_buffer|keyboard_read_event)$",
+                                  sized_symbols, re.MULTILINE)]
+            if not ready_match or not polling_ranges:
+                raise RuntimeError("Could not locate filesystem state and keyboard polling code")
+            ready_address = int(ready_match[1], 16)
             deadline = time.monotonic() + timeout
             while True:
-                text = log.read_text(errors="replace") if log.exists() else ""
-                if expected in text:
+                registers = qmp(proc, "human-monitor-command", {"command-line": "info registers"})
+                eip = re.search(r"EIP=([0-9a-fA-F]+)", registers["return"])
+                flags = re.search(r"EFL=([0-9a-fA-F]+)", registers["return"])
+                if (eip and flags and int(flags[1], 16) & 0x200 and
+                        any(start <= int(eip[1], 16) < end for start, end in polling_ranges)):
+                    responses.append(registers)
                     break
+                text = log.read_text(errors="replace") if log.exists() else ""
                 if "CPU EXCEPTION" in text or proc.poll() is not None:
                     raise RuntimeError(f"Production boot failed: {name}: {text}")
                 if time.monotonic() >= deadline:
-                    raise RuntimeError(f"Production boot timed out: {name}: {text}")
+                    raise RuntimeError(f"Production did not reach the keyboard echo loop: {name}")
                 time.sleep(0.02)
-            if expected == "EXT2 ready" and "EXT2 unavailable" in text:
-                raise RuntimeError("Production mount unexpectedly refused the fresh filesystem")
-            def expect_text(row, expected_text):
-                until = time.monotonic() + 5
+            flags = re.search(r"EFL=([0-9a-fA-F]+)", registers["return"])
+            if not flags or not int(flags[1], 16) & 0x200:
+                raise RuntimeError("CPU interrupts were not enabled by initialize_idt")
+            state = qmp(proc, "human-monitor-command", {
+                "command-line": f"xp /1bx {ready_address:#x}"})
+            responses.append(state)
+            value = re.search(r":\s*(0x[0-9a-fA-F]+)", state["return"])
+            if not value or bool(int(value[1], 16)) != (expected == "EXT2 ready"):
+                raise RuntimeError(f"Unexpected filesystem mount state: {state}")
+
+            def expect_screen(rows):
+                expected_rows = [rows.get(row, "").ljust(80) for row in range(25)]
+                deadline = time.monotonic() + 3
                 while True:
-                    result = qmp(proc, "human-monitor-command", {
-                        "command-line": f"xp /80hx {0xB8000 + row * 160:#x}"})
+                    result = qmp(proc, "human-monitor-command", {"command-line": "xp /2000hx 0xb8000"})
                     cells = []
                     for line in result["return"].splitlines():
                         if ":" in line:
                             cells.extend(int(v, 16) for v in re.findall(
                                 r"0x[0-9a-fA-F]+", line.split(":", 1)[1]))
-                    actual = "".join(chr(v & 255) for v in cells)
-                    if expected_text in actual:
+                    actual_rows = ["".join(chr(cell & 0xff) if cell & 0xff else " "
+                                          for cell in cells[row * 80:(row + 1) * 80])
+                                   for row in range(25)]
+                    if actual_rows == expected_rows:
+                        if any(cell >> 8 != 0x0f for cell in cells if cell & 0xff not in (0, 32)):
+                            raise RuntimeError("Echo did not use the Book's white-on-black text")
                         responses.append(result)
                         return
-                    if time.monotonic() >= until:
-                        raise RuntimeError(f"Workshop row {row}: expected {expected_text!r}, got {actual!r}")
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"Unexpected echoed text: {actual_rows!r}; expected {expected_rows!r}")
                     time.sleep(0.01)
 
-            expect_text(0, "MariOS  /  Home")
-            expect_text(19, "key labeled F1")
-            if name == "first":
-                qmp(proc, "screendump", {"filename": str(folder / "home.png"), "format": "png"})
-            key_chord(proc, ["f3"])
-            expect_text(0, "Keyboard guide")
-            expect_text(10, "hold Ctrl, tap L")
-            expect_text(20, "Repository: the project's source files")
-            if name == "first":
-                qmp(proc, "screendump", {"filename": str(folder / "help.png"), "format": "png"})
-            key_chord(proc, ["f4"])
-            expect_text(0, "MariOS  /  Home")
-            key_chord(proc, ["f2"])
-            expect_text(0, "MariOS  /  Typing pad")
-            response = qmp(proc, "human-monitor-command", {"command-line": "xp /1hx 0xb81e0"})
-            responses.append(response)
-            match = re.search(r":\s*(0x[0-9a-fA-F]+)", response["return"])
-            if match is None or int(match[1], 16) != 0x0700:
-                raise RuntimeError(f"Keyboard echo cell was not initially clear: {response}")
-            key_chord(proc, ["a"])
-            while True:
-                response = qmp(proc, "human-monitor-command", {"command-line": "xp /1hx 0xb81e0"})
-                responses.append(response)
-                match = re.search(r":\s*(0x[0-9a-fA-F]+)", response["return"])
-                if match is not None and int(match[1], 16) == 0x0761:
-                    break
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(f"Production keyboard echo missing: {name}: {response}")
-                time.sleep(0.02)
-            if name == "first":
-                def expect_cell(row, col, value):
-                    address = 0xB8000 + 2 * (row * 80 + col)
-                    until = time.monotonic() + 3
-                    while True:
-                        result = qmp(proc, "human-monitor-command",
-                                     {"command-line": f"xp /1hx {address:#x}"})
-                        match = re.search(r":\s*(0x[0-9a-fA-F]+)", result["return"])
-                        if match and int(match[1], 16) == value:
-                            responses.append(result)
-                            return
-                        if time.monotonic() >= until:
-                            raise RuntimeError(f"Console cell {row},{col}: expected {value:#x}, got {result}")
-                        time.sleep(0.01)
+            def send(*keys):
+                key_chord(proc, list(keys))
+                time.sleep(0.005)
 
-                steps = [
-                    (["shift", "b"], 3, 1, 0x0742),
-                    (["caps_lock", "c"], 3, 2, 0x0743),
-                    (["shift", "d"], 3, 3, 0x0764),
-                    (["caps_lock", "tab", "e"], 3, 8, 0x0765),
-                    (["left", "delete"], 3, 8, 0x0700),
-                    (["home", "insert", "x"], 3, 0, 0x0778),
-                    (["right", "backspace"], 3, 1, 0x0742),
-                    (["end", "q"], 3, 79, 0x0771),
-                    (["ctrl", "l"], 3, 0, 0x0700),
-                    (["pgdn", "home", "z"], 24, 0, 0x077A),
-                    (["ret", "y"], 24, 0, 0x0779),
-                    (["pgup", "home", "h"], 3, 0, 0x0768),
-                ]
-                for keys, row, col, value in steps:
-                    key_chord(proc, keys)
-                    expect_cell(row, col, value)
-                expect_cell(23, 0, 0x077A)  # Previous bottom line scrolled up.
-                expect_cell(0, 2, 0x3F4D)  # Startup banner survived scrolling/clear.
-                print("PASS production modifiers/Tab/navigation/Insert/Delete/Backspace/Ctrl+L/scrolling",
-                      flush=True)
-            key_chord(proc, ["f1"])
-            expect_text(0, "MariOS  /  Files")
-            if name == "first":
-                # Navigate with arrows and Enter, then exercise real CRUD with shortcuts.
-                key_chord(proc, ["down"])
-                key_chord(proc, ["up"])
-                key_chord(proc, ["ret"])
-                expect_text(16, "Created folder")
-                for key, outcome in [
-                    ("w", "Saved hello.txt to disk"),
-                    ("w", "already exists; kept unchanged"),
-                    ("r", "Read hello.txt from disk"),
-                    ("x", "delete its file first"),
-                    ("d", "Deleted hello.txt"),
-                    ("r", "hello.txt missing"),
-                    ("x", "Removed empty folder"),
-                    ("n", "Created folder"),
-                    ("w", "Saved hello.txt to disk"),
-                    ("r", "Read hello.txt from disk"),
-                ]:
-                    key_chord(proc, [key])
-                    expect_text(16, outcome)
-                    if key == "r" and "from disk" in outcome:
-                        expect_text(18, "Hello from MariOS! This file lives on disk.")
-                qmp(proc, "screendump", {"filename": str(folder / "files.png"), "format": "png"})
-                # Moving between pages must retain the file state and the typing pad.
-                key_chord(proc, ["f3"])
-                expect_text(0, "Keyboard guide")
-                key_chord(proc, ["f4"])
-                expect_text(0, "MariOS  /  Home")
-                key_chord(proc, ["f1"])
-                expect_text(13, "hello.txt is saved")
-                expect_text(18, "Hello from MariOS! This file lives on disk.")
-                print("PASS production pages, keyboard guide, actual CRUD, duplicate/nonempty rejection", flush=True)
-            elif expected != "EXT2 ready":
-                key_chord(proc, ["n"])
-                expect_text(16, "Storage unavailable. Your disk has not been changed")
-            key_chord(proc, ["esc"])
-            expect_text(0, "MariOS  /  Typing pad")
-            expect_text(3, "h" if name == "first" else "a")
-            registers = qmp(proc, "human-monitor-command", {"command-line": "info registers"})
-            responses.append(registers)
+            expect_screen({})
+            send("backspace")
+            expect_screen({})
+            send("a")
+            send("shift", "b")
+            send("caps_lock")
+            send("c")
+            send("shift", "d")
+            send("caps_lock")
+            send("shift", "1")
+            expect_screen({0: "aBCd!"})
+            send("backspace")
+            expect_screen({0: "aBCd"})
+            send("ret")
+            send("backspace")  # Cannot erase the previous submitted line.
+            for key in ("x", "y", "z"):
+                send(key)
+            for keys in (("left",), ("home",), ("delete",), ("f1",),
+                         ("ctrl", "l"), ("tab",), ("esc",)):
+                send(*keys)
+            expect_screen({0: "aBCd", 1: "xyz"})
+            send("ret")
+            for _ in range(80):
+                send("x")
+            expect_screen({0: "aBCd", 1: "xyz", 2: "x" * 80})
+            send("backspace")  # Backspace across an automatic line wrap.
+            send("shift", "z")
+            expect_screen({0: "aBCd", 1: "xyz", 2: "x" * 79 + "Z"})
+            send("ret")
+            for number in range(25):
+                send(str(number % 10))
+                send("ret")
+            expect_screen({row: str((row + 1) % 10) for row in range(24)})
+            send("shift", "q")
+            expect_screen({**{row: str((row + 1) % 10) for row in range(24)}, 24: "Q"})
+            text = log.read_text(errors="replace") if log.exists() else ""
+            if text:
+                raise RuntimeError(f"Unexpected production diagnostic/UI output: {text}")
             (folder / f"{name}.qmp-evidence.json").write_text(json.dumps(responses, indent=2) + "\n")
             qmp(proc, "quit")
             proc.wait(timeout=3)
             if proc.returncode != 0:
                 raise RuntimeError(f"QMP quit returned {proc.returncode}")
-            print(f"PASS {name}: {expected}; actual keyboard echo VRAM=0x0761", flush=True)
-            return {"startup": expected, "keyboard_vram": "0x0761", "exit": proc.returncode}
+            print(f"PASS {name}: {expected}; keyboard echo, modifiers, Enter, Backspace, wrap and scrolling", flush=True)
+            return {"startup": expected, "keyboard_echo": True, "line_handling": True, "scrolling": True, "exit": proc.returncode}
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -238,12 +203,8 @@ def main():
             raise RuntimeError(f"Independent image consistency check failed: {result.stdout}{result.stderr}")
         report["independent_image_check"] = result.stdout.strip()
         metadata = json.loads(result.stdout)
-        if metadata["directories"] != 2 or metadata["files"] != 1:
-            raise RuntimeError(f"Workshop data did not survive reboot: {metadata}")
-        # The independent checker establishes unique ownership and reachability;
-        # additionally verify the saved demo payload survived the second boot.
-        if image.read_bytes().count(b"Hello from MariOS! This file lives on disk.") != 1:
-            raise RuntimeError("Persisted workshop payload missing or duplicated")
+        if metadata["directories"] != 1 or metadata["files"] != 0:
+            raise RuntimeError(f"Unexpected demo data in the UI-free kernel: {metadata}")
         print("PASS production remount SHA-256 unchanged and independent metadata check", flush=True)
 
         sample_copy = folder / "incompatible-sample-copy.bin"

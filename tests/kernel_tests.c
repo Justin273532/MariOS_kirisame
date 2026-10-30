@@ -171,6 +171,20 @@ void kernel_test_run(void) {
             "FAIL actual GDTR");
     require(actual_idt.size == _idt_idtr.size && actual_idt.address == _idt_idtr.address,
             "FAIL actual IDTR");
+    /* Book 0.3.2: null, flat kernel code, flat kernel data. The CPU may
+     * set the accessed bit after loading a segment, so mask that bit only. */
+    const uint8_t expected_gdt[3][8] = {
+        {0, 0, 0, 0, 0, 0, 0, 0},
+        {0xFF, 0xFF, 0, 0, 0, 0x9A, 0xCF, 0},
+        {0xFF, 0xFF, 0, 0, 0, 0x92, 0xCF, 0},
+    };
+    const uint8_t *gdt_bytes = (const uint8_t *)actual_gdt.address;
+    for (uint32_t entry = 0; entry < 3; ++entry)
+        for (uint32_t byte = 0; byte < 8; ++byte) {
+            uint8_t value = gdt_bytes[entry * 8 + byte];
+            if (entry != 0 && byte == 5) value &= 0xFE;
+            require(value == expected_gdt[entry][byte], "FAIL Book GDT descriptor bytes");
+        }
     require(cs == 8 && ds == 16 && es == 16 && fs == 16 && gs == 16 && ss == 16,
             "FAIL actual segment selectors");
     extern uint8_t kernel_stack[], kernel_stack_top[];
