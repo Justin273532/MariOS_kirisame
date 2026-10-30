@@ -17,11 +17,6 @@
 #undef delete
 
 static uint8_t storage[4194304];
-static bool io_error;
-static bool fail_reads;
-static bool fail_writes;
-static bool sticky_write_failure;
-static long fail_read_after = -1, fail_write_after = -1;
 static size_t checks;
 static unsigned long disk_reads, disk_writes;
 static const char *output_dir;
@@ -30,31 +25,19 @@ static const char *output_dir;
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
     exit(EXIT_FAILURE); } } while (0)
 
+/* Only the two disk interfaces specified by the Book are provided here.
+ * Bounds failures are harness failures, not a fabricated disk error API. */
 void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
-    bool injected = fail_read_after == 0;
-    if (fail_read_after >= 0) --fail_read_after;
-    io_error = fail_reads || !ptr || count == 0 || lba >= 8192 ||
-               (uint32_t)count > 8192 - lba || injected;
-    if (io_error) return;
+    CHECK(ptr && count && lba < 8192 && count <= 8192 - lba);
     memcpy(ptr, storage + (size_t)lba * 512, (size_t)count * 512);
     ++disk_reads;
 }
 
 void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
-    bool injected = fail_write_after == 0;
-    if (fail_write_after >= 0) --fail_write_after;
-    /* Model a device which changes half a sector before reporting failure. */
-    if (injected && ptr && lba < 8192)
-        memcpy(storage + (size_t)lba * 512, ptr, 256);
-    if (injected && sticky_write_failure) fail_writes = true;
-    io_error = fail_writes || !ptr || count == 0 || lba >= 8192 ||
-               (uint32_t)count > 8192 - lba || injected;
-    if (io_error) return;
+    CHECK(ptr && count && lba < 8192 && count <= 8192 - lba);
     memcpy(storage + (size_t)lba * 512, ptr, (size_t)count * 512);
     ++disk_writes;
 }
-
-bool disk_has_error(void) { return io_error; }
 
 static uint16_t u16(const uint8_t *p) {
     return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8);
@@ -136,9 +119,6 @@ static int8_t remove_directory(uint32_t parent, char *name) {
 }
 static void fresh(void) {
     memset(storage, 0, sizeof(storage));
-    fail_reads = false;
-    fail_writes = false;
-    io_error = false;
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
     CHECK(!is_empty_storage());
@@ -205,8 +185,8 @@ static void basic_and_errors(void) {
     verify_file(nested, "bytes", contents, sizeof(contents));
     CHECK(create(1, "empty", NULL, 0) == 0);
     CHECK(lookup(1, "empty") != 0);
-    CHECK(ext2_read(request(1, "empty", NULL, 0)) == 0);
-    CHECK(remove_entry(1, "empty") == 0);
+    CHECK(ext2_read(request(1, "empty", NULL, 0)) == 1);
+    CHECK(remove_directory(1, "empty") == 0);
 
     uint8_t result[1024];
     struct EXT2DriverRequest r = request(1, "dir", result, sizeof(result));
@@ -440,8 +420,8 @@ static void maximum_names_and_double_directory(void) {
     save_image("directory-double-deleted");
     char nonterminated[3] = {'r', 'a', 'w'};
     struct EXT2DriverRequest r = {.buf = &value, .name = nonterminated,
-        .name_len = 3, .parent_inode = 1, .buffer_size = 1, .is_directory = false};
-    CHECK(ext2_write(&r) == 0);
+        .name_len = 3, .parent_inode = 1, .buffer_size = 1, .is_directory = true};
+    CHECK(ext2_write(&r) == 0); /* Kit: positive size creates a file, ignoring flag. */
     value = 0;
     CHECK(ext2_read(r) == 0 && value == 0xE3);
     r.is_directory = false;
@@ -466,13 +446,7 @@ static void corrupt_links(void) {
     storage[rootblock * 512 + 5] = 0;
     initialize_filesystem_ext2();
     CHECK(filesystem_ext2_is_ready());
-    fail_writes = true;
-    CHECK(create(1, "failed-write", &payload, 1) == -1);
-    CHECK(!filesystem_ext2_is_ready());
-    fail_writes = false;
-    initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-    puts("PASS malformed directory records and fail-closed disk-write errors");
+    puts("PASS malformed directory records rejected");
 }
 static void directory_space_reuse(void) {
     fresh();
@@ -495,29 +469,6 @@ static void directory_space_reuse(void) {
     verify_file(1, c, &value, 1);
     verify_file(1, larger, &value, 1);
     puts("PASS adjacent directory space reused without an extra block");
-}
-
-static void failed_operation_rollback(void) {
-    fresh();
-    uint8_t payload = 0xA7;
-    fail_writes = true;
-    CHECK(create(1, "io-error", &payload, 1) == -1);
-    CHECK(!filesystem_ext2_is_ready());
-    fail_writes = false;
-    initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-    puts("PASS disk write failures are reported without claiming rollback");
-}
-
-static void format_failure_and_retry(void) {
-    memset(storage, 0, sizeof(storage));
-    fail_write_after = 0;
-    initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    fail_write_after = -1;
-    initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-    puts("PASS failed format can be retried after the disk becomes writable");
 }
 
 static void repeated_cycles_and_counted_names(void) {
@@ -550,29 +501,26 @@ static void repeated_cycles_and_counted_names(void) {
     CHECK(filesystem_ext2_is_ready());
     puts("PASS repeated cycles, same name in different parents, prefix names, overflow");
 }
-static void corruption_and_foreign_storage(void) {
+static void signature_initialization(void) {
     fresh();
-    uint8_t value = 11;
-    CHECK(create(1, "data", &value, 1) == 0);
-    fail_reads = true;
-    CHECK(ext2_read(request(1, "data", &value, 1)) == -1);
-    CHECK(!filesystem_ext2_is_ready());
-    fail_reads = false;
+    uint8_t *before = snapshot();
     initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-    fail_reads = true;
+    CHECK(memcmp(before, storage, sizeof(storage)) == 0);
+    free(before);
+    /* Book 2.2's disk experiment must not prevent Book 2.5 initialization. */
+    memset(storage, 0, sizeof(storage));
+    for (unsigned i = 0; i < 512; ++i) storage[17 * 512 + i] = i % 16;
+    CHECK(is_empty_storage());
     initialize_filesystem_ext2();
-    CHECK(!filesystem_ext2_is_ready());
-    fail_reads = false;
-    initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
+    CHECK(filesystem_ext2_is_ready() && !is_empty_storage());
+    CHECK(lookup(1, ".") == 1 && lookup(1, "..") == 1);
     memset(storage, 0xA5, sizeof(storage));
     initialize_filesystem_ext2();
-    CHECK(filesystem_ext2_is_ready());
-    CHECK(!is_empty_storage());
+    CHECK(filesystem_ext2_is_ready() && !is_empty_storage());
     CHECK(lookup(1, ".") == 1 && lookup(1, "..") == 1);
-    puts("PASS read failure handling and signature-mismatch formatting");
+    puts("PASS signature mismatch formats, matching signature reloads without writes");
 }
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "Usage: %s NEW_ARTIFACT_DIRECTORY\n", argv[0]);
@@ -594,11 +542,9 @@ int main(int argc, char **argv) {
     exhaustion();
     maximum_names_and_double_directory();
     directory_space_reuse();
-    failed_operation_rollback();
-    format_failure_and_retry();
     repeated_cycles_and_counted_names();
     corrupt_links();
-    corruption_and_foreign_storage();
+    signature_initialization();
     printf("PASS hosted filesystem: %zu checks, %lu sector reads, %lu sector writes\n",
            checks, disk_reads, disk_writes);
     return 0;

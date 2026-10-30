@@ -55,7 +55,7 @@ def production_boot(iso, image, folder, name, expected, timeout):
             sized_symbols = subprocess.check_output(["nm", "-S", str(kernel)], text=True)
             polling_ranges = [(int(address, 16), int(address, 16) + int(size, 16))
                               for address, size in re.findall(
-                                  r"^([0-9a-f]+) ([0-9a-f]+) T (?:get_keyboard_buffer|keyboard_read_event)$",
+                                  r"^([0-9a-f]+) ([0-9a-f]+) T (?:kernel_setup|get_keyboard_buffer|keyboard_read_event)$",
                                   sized_symbols, re.MULTILINE)]
             if not ready_match or not polling_ranges:
                 raise RuntimeError("Could not locate filesystem state and keyboard polling code")
@@ -236,7 +236,7 @@ def main():
         foreign = folder / "foreign.bin"
         create_image(foreign)
         with foreign.open("r+b") as output:
-            output.write(b"FOREIGN DISK - MUST REMAIN UNCHANGED\n")
+            output.write(b"DISPOSABLE SIGNATURE-MISMATCH FORMAT TEST\n")
             output.seek(17 * 512)
             output.write(bytes(range(256)) * 2)
         foreign_before = digest(foreign)

@@ -17,14 +17,18 @@ def main():
     print(f"Hosted test evidence: {run.relative_to(root)}", flush=True)
     flags = ["-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror",
              "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-             "-fno-pie", "-I", str(root / "src")]
+             "-fno-pie", "-DFILESYSTEM_TEST", "-I", str(root / "src")]
+    memory_names = [f"-D{name}=kernel_{name}"
+                    for name in ("memcpy", "memset", "memcmp", "memmove")]
     commands = [
-        ["gcc", *flags, "-Dread=ext2_read", "-Dwrite=ext2_write",
+        ["gcc", *flags, "-fno-builtin", *memory_names, "-c", "src/stdlib/string.c",
+         "-o", str(run / "string.o")],
+        ["gcc", *flags, "-fno-builtin", *memory_names, "-Dread=ext2_read", "-Dwrite=ext2_write",
          "-Ddelete=ext2_delete", "-c", "src/filesystem/ext2.c",
          "-o", str(run / "ext2.o")],
         ["gcc", *flags, "-Werror", "-c", "tests/host_fs_test.c", "-o", str(run / "test.o")],
         ["gcc", "-fsanitize=address,undefined", "-no-pie", str(run / "ext2.o"),
-         str(run / "test.o"), "-o", str(run / "host_fs_test")],
+         str(run / "test.o"), str(run / "string.o"), "-o", str(run / "host_fs_test")],
         [str(run / "host_fs_test"), str(run / "images")],
     ]
     environment = os.environ.copy()
