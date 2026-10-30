@@ -113,7 +113,7 @@ struct EXT2BlockGroupDescriptor
     uint32_t bg_inode_bitmap;
 
     /**
-     * 16bit value indicating the total number of free blocks for the represented group.
+     * 32-bit block address of the first inode-table block in this group.
      */
     uint32_t bg_inode_table;
 
@@ -166,7 +166,7 @@ struct EXT2Inode
      * 
      * - The first 12 blocks are direct blocks
      * - The 13th entry in this array is the block number of the first indirect block which is a block containing an array of block ID containing the data
-     * Therefore, the 13th block of the file will be the first block ID contained in the indirect block. With a 1KiB block size, blocks 13 to 268 of the file data are contained in this indirect block.
+     * Therefore, the 13th block of the file will be the first block ID contained in the indirect block. With this edition's 512-byte blocks, file data blocks 13 to 140 use this indirect block.
      * - The 14th entry in this array is the block number of the first doubly-indirect block
      * - The 15th entry in this array is the block number of the triply-indirect block
      * 
@@ -329,9 +329,9 @@ int8_t read(struct EXT2DriverRequest request);
 /**
  * @brief EXT2 write, write a file or a folder to file system
  *
- * @param request is_directory selects a directory; otherwise a regular file is
- *                created with buffer_size bytes. A zero-sized regular file is
- *                valid, and directory requests ignore buf and buffer_size.
+ * @param request buffer_size == 0 creates a directory; a positive size creates
+ *                a regular file. is_directory is unused by write (kit contract).
+ *                This interface does not create empty regular files.
  *                Duplicate names are rejected across files and directories.
  * @return Error code: 0 success - 1 file/folder already exist - 2 invalid parent folder - -1 unknown
  */
@@ -401,7 +401,9 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_b
  */
 void sync_node(struct EXT2Inode *node, uint32_t inode);
 
-/** Nonbreaking status accessor: false after refused mount or disk I/O failure. */
+#if KERNEL_TEST_MODE > 0 || defined(FILESYSTEM_TEST)
+/* Test observation only; not part of the production disk/filesystem interface. */
 bool filesystem_ext2_is_ready(void);
+#endif
 
 #endif

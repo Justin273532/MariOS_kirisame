@@ -9,10 +9,8 @@
 #define DIRECT_BLOCKS 12u
 #define SINGLE_BLOCKS POINTERS_PER_BLOCK
 #define DOUBLE_BLOCKS (POINTERS_PER_BLOCK * POINTERS_PER_BLOCK)
-#define TRIPLE_BLOCKS (DOUBLE_BLOCKS * POINTERS_PER_BLOCK)
 #define SINGLE_END (DIRECT_BLOCKS + SINGLE_BLOCKS)
 #define DOUBLE_END (SINGLE_END + DOUBLE_BLOCKS)
-#define TRIPLE_END (DOUBLE_END + TRIPLE_BLOCKS)
 #define ROOT_INODE 1u
 #define ROOT_PARENT ROOT_INODE
 #define NO_DIRECTORY_OFFSET UINT16_MAX
@@ -31,7 +29,6 @@ static struct EXT2BlockGroupDescriptorTable groups;
 static struct BlockBuffer block_maps[GROUPS_COUNT];
 static struct BlockBuffer inode_maps[GROUPS_COUNT];
 static bool ready;
-static bool io_failed;
 
 struct DirectoryLocation {
     uint32_t block;
@@ -56,24 +53,14 @@ _Static_assert(BLOCKS_PER_GROUP == 1024, "book filesystem blocks per group");
 _Static_assert(INODES_PER_TABLE == 7, "book filesystem inodes per table block");
 
 static bool read_block(uint32_t block, struct BlockBuffer *buffer) {
-    if (block >= TOTAL_BLOCKS || buffer == 0 || io_failed) return false;
+    if (block >= TOTAL_BLOCKS || buffer == 0) return false;
     read_blocks(buffer, block, 1);
-    if (disk_has_error()) {
-        io_failed = true;
-        ready = false;
-        return false;
-    }
     return true;
 }
 
 static bool write_block(uint32_t block, const struct BlockBuffer *buffer) {
-    if (block >= TOTAL_BLOCKS || buffer == 0 || io_failed) return false;
+    if (block >= TOTAL_BLOCKS || buffer == 0) return false;
     write_blocks(buffer, block, 1);
-    if (disk_has_error()) {
-        io_failed = true;
-        ready = false;
-        return false;
-    }
     return true;
 }
 
@@ -171,12 +158,6 @@ static uint32_t pointer_blocks_for(uint32_t data_blocks) {
             uint32_t double_data = data_blocks - SINGLE_END;
             ++count;
             count += (double_data + POINTERS_PER_BLOCK - 1) / POINTERS_PER_BLOCK;
-            if (data_blocks > DOUBLE_END) {
-                uint32_t triple_data = data_blocks - DOUBLE_END;
-                ++count;
-                count += (triple_data + DOUBLE_BLOCKS - 1) / DOUBLE_BLOCKS;
-                count += (triple_data + POINTERS_PER_BLOCK - 1) / POINTERS_PER_BLOCK;
-            }
         }
     }
     return count;
@@ -235,7 +216,7 @@ static bool allocate_zero_block(uint32_t *block) {
 
 static bool append_indirect(struct EXT2Inode *node, uint32_t index,
                             uint32_t depth, uint32_t data_block) {
-    uint32_t indices[3];
+    uint32_t indices[2];
     uint32_t relative;
     if (depth == 1) {
         relative = index - DIRECT_BLOCKS;
@@ -245,10 +226,7 @@ static bool append_indirect(struct EXT2Inode *node, uint32_t index,
         indices[0] = relative / POINTERS_PER_BLOCK;
         indices[1] = relative % POINTERS_PER_BLOCK;
     } else {
-        relative = index - DOUBLE_END;
-        indices[0] = relative / DOUBLE_BLOCKS;
-        indices[1] = relative / POINTERS_PER_BLOCK % POINTERS_PER_BLOCK;
-        indices[2] = relative % POINTERS_PER_BLOCK;
+        return false;
     }
 
     uint32_t root_index = 11 + depth;
@@ -293,7 +271,6 @@ static bool append_data_block(struct EXT2Inode *node, uint32_t index, uint32_t b
     }
     if (index < SINGLE_END) return append_indirect(node, index, 1, block);
     if (index < DOUBLE_END) return append_indirect(node, index, 2, block);
-    if (index < TRIPLE_END) return append_indirect(node, index, 3, block);
     return false;
 }
 
@@ -310,9 +287,7 @@ static bool resolve_indirect(uint32_t root, uint32_t depth,
         if (depth == 1) slot = index;
         else if (depth == 2)
             slot = level == 0 ? index / POINTERS_PER_BLOCK : index % POINTERS_PER_BLOCK;
-        else if (level == 0) slot = index / DOUBLE_BLOCKS;
-        else if (level == 1) slot = index / POINTERS_PER_BLOCK % POINTERS_PER_BLOCK;
-        else slot = index % POINTERS_PER_BLOCK;
+        else return false;
         if (slot >= POINTERS_PER_BLOCK || pointers[slot] == 0) return false;
         pointer_block = pointers[slot];
     }
@@ -324,7 +299,7 @@ static bool resolve_indirect(uint32_t root, uint32_t depth,
 static bool resolve_data_block(const struct EXT2Inode *node, uint32_t index,
                                uint32_t *result) {
     uint32_t count = data_blocks_for_size(node->i_size);
-    if (index >= count || index >= TRIPLE_END) return false;
+    if (index >= count || index >= DOUBLE_END) return false;
     if (index < DIRECT_BLOCKS) {
         *result = node->i_block[index];
         return data_block_allocated(*result);
@@ -335,8 +310,7 @@ static bool resolve_data_block(const struct EXT2Inode *node, uint32_t index,
     if (index < DOUBLE_END)
         return resolve_indirect(node->i_block[13], 2,
                                 index - SINGLE_END, result);
-    return resolve_indirect(node->i_block[14], 3,
-                            index - DOUBLE_END, result);
+    return false;
 }
 
 uint16_t get_entry_record_len(uint8_t name_len) {
@@ -585,13 +559,12 @@ bool is_directory_empty(uint32_t inode) {
 
 static bool free_indirect_tree(uint32_t root, uint32_t depth,
                                uint32_t data_count) {
-    if (root == 0 || depth == 0 || depth > 3) return false;
+    if (root == 0 || depth == 0 || depth > 2) return false;
     uint32_t pointers[POINTERS_PER_BLOCK];
     struct BlockBuffer buffer;
     if (!data_block_allocated(root) || !read_block(root, &buffer)) return false;
     memcpy(pointers, buffer.buf, sizeof(pointers));
-    uint32_t child_capacity = depth == 1 ? 1 :
-        (depth == 2 ? POINTERS_PER_BLOCK : DOUBLE_BLOCKS);
+    uint32_t child_capacity = depth == 1 ? 1 : POINTERS_PER_BLOCK;
     uint32_t children = (data_count + child_capacity - 1) / child_capacity;
     if (children > POINTERS_PER_BLOCK) return false;
     uint32_t remaining = data_count;
@@ -623,9 +596,6 @@ static bool free_node_blocks(const struct EXT2Inode *node) {
         if (doubly > DOUBLE_BLOCKS) doubly = DOUBLE_BLOCKS;
         if (!free_indirect_tree(node->i_block[13], 2, doubly)) return false;
     }
-    if (count > DOUBLE_END &&
-        !free_indirect_tree(node->i_block[14], 3, count - DOUBLE_END))
-        return false;
     return true;
 }
 
@@ -657,9 +627,11 @@ void sync_node(struct EXT2Inode *node, uint32_t inode) {
         (void)write_inode(inode, node);
 }
 
+#if KERNEL_TEST_MODE > 0 || defined(FILESYSTEM_TEST)
 bool filesystem_ext2_is_ready(void) {
     return ready;
 }
+#endif
 
 bool is_empty_storage(void) {
     struct BlockBuffer buffer;
@@ -694,7 +666,6 @@ static bool load_metadata(void) {
 
 void create_ext2(void) {
     ready = false;
-    io_failed = false;
     memset(&superblock, 0, sizeof(superblock));
     memset(&groups, 0, sizeof(groups));
     memset(block_maps, 0, sizeof(block_maps));
@@ -757,7 +728,6 @@ void create_ext2(void) {
 
 void initialize_filesystem_ext2(void) {
     ready = false;
-    io_failed = false;
     if (is_empty_storage()) {
         create_ext2();
         return;
@@ -778,12 +748,12 @@ int8_t read(struct EXT2DriverRequest request) {
     if (!ready || !valid_name(request.name, request.name_len, true)) return -1;
     struct EXT2Inode parent;
     if (!valid_directory(request.parent_inode, &parent))
-        return io_failed ? -1 : 4;
+        return 4;
     struct DirectoryLocation location;
     bool found = false;
     if (!scan_directory(request.parent_inode, &parent, request.name,
                         request.name_len, &location, &found, 0))
-        return io_failed ? -1 : 4;
+        return 4;
     if (!found) return 3;
     if (location.entry.file_type != EXT2_FT_REG_FILE) return 1;
     struct EXT2Inode node;
@@ -814,12 +784,12 @@ int8_t read_directory(struct EXT2DriverRequest *request) {
         return -1;
     struct EXT2Inode parent;
     if (!valid_directory(request->parent_inode, &parent))
-        return io_failed ? -1 : 3;
+        return 3;
     struct DirectoryLocation location;
     bool found = false;
     if (!scan_directory(request->parent_inode, &parent, request->name,
                         request->name_len, &location, &found, 0))
-        return io_failed ? -1 : 3;
+        return 3;
     if (!found) return 2;
     if (location.entry.file_type != EXT2_FT_DIR) return 1;
     struct EXT2Inode node;
@@ -837,23 +807,26 @@ static int8_t write_request(struct EXT2DriverRequest *request) {
 
     struct EXT2Inode parent;
     if (!valid_directory(request->parent_inode, &parent))
-        return io_failed ? -1 : 2;
+        return 2;
     bool found = false;
     struct DirectorySlot slot = {0};
     if (!scan_directory(request->parent_inode, &parent, request->name,
                         request->name_len, 0, &found, &slot))
-        return io_failed ? -1 : 2;
+        return 2;
     if (found) return 1;
 
-    uint32_t size = request->is_directory ? BLOCK_SIZE : request->buffer_size;
-    if (!request->is_directory && size != 0 && request->buf == 0) return -1;
+    /* Kit write contract: size zero creates a directory; is_directory is
+     * used by delete, not by write. Book 2.6.2 rejects duplicate names. */
+    bool is_directory = request->buffer_size == 0;
+    uint32_t size = is_directory ? BLOCK_SIZE : request->buffer_size;
+    if (!is_directory && size != 0 && request->buf == 0) return -1;
     uint32_t data_count = data_blocks_for_size(size);
-    if (data_count > TOTAL_BLOCKS || data_count >= TRIPLE_END) return -1;
+    if (data_count > TOTAL_BLOCKS || data_count >= DOUBLE_END) return -1;
 
     uint32_t needed = total_blocks_for(data_count);
     if (!slot.found) {
         uint32_t parent_blocks = data_blocks_for_size(parent.i_size);
-        if (parent_blocks >= TRIPLE_END) return -1;
+        if (parent_blocks >= DOUBLE_END) return -1;
         needed += total_blocks_for(parent_blocks + 1) - total_blocks_for(parent_blocks);
     }
     if (superblock.s_free_inodes_count == 0 ||
@@ -864,7 +837,7 @@ static int8_t write_request(struct EXT2DriverRequest *request) {
     if (inode == 0) return -1;
     struct EXT2Inode node;
     memset(&node, 0, sizeof(node));
-    node.i_mode = request->is_directory ? EXT2_S_IFDIR : EXT2_S_IFREG;
+    node.i_mode = is_directory ? EXT2_S_IFDIR : EXT2_S_IFREG;
     node.i_size = size;
 
     uint32_t copied = 0;
@@ -876,7 +849,7 @@ static int8_t write_request(struct EXT2DriverRequest *request) {
         }
         struct BlockBuffer buffer;
         memset(&buffer, 0, sizeof(buffer));
-        if (request->is_directory) {
+        if (is_directory) {
             if (!initialize_directory_block(block, inode, request->parent_inode))
                 return -1;
         } else {
@@ -891,11 +864,11 @@ static int8_t write_request(struct EXT2DriverRequest *request) {
     if (!write_inode(inode, &node) ||
         !insert_directory_entry(&parent, request->parent_inode, &slot, inode,
                                 request->name, request->name_len,
-                                request->is_directory ? EXT2_FT_DIR : EXT2_FT_REG_FILE)) {
+                                is_directory ? EXT2_FT_DIR : EXT2_FT_REG_FILE)) {
         ready = false;
         return -1;
     }
-    if (request->is_directory)
+    if (is_directory)
         ++groups.table[inode_to_bgd(inode)].bg_used_dirs_count;
     return persist_metadata() ? 0 : -1;
 }
@@ -930,12 +903,12 @@ static int8_t delete_request(struct EXT2DriverRequest request) {
     if (!ready || !valid_name(request.name, request.name_len, false)) return -1;
     struct EXT2Inode parent;
     if (!valid_directory(request.parent_inode, &parent))
-        return io_failed ? -1 : 3;
+        return 3;
     struct DirectoryLocation location;
     bool found = false;
     if (!scan_directory(request.parent_inode, &parent, request.name,
                         request.name_len, &location, &found, 0))
-        return io_failed ? -1 : 3;
+        return 3;
     if (!found) return 1;
     struct EXT2Inode node;
     if (!read_inode(location.entry.inode, &node)) return -1;
@@ -996,7 +969,7 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node,
     (void)prefered_bgd;
     if (!ready || node == 0 || (node->i_size != 0 && ptr == 0)) return;
     uint32_t count = data_blocks_for_size(node->i_size);
-    if (count > TOTAL_BLOCKS || count >= TRIPLE_END ||
+    if (count > TOTAL_BLOCKS || count >= DOUBLE_END ||
         total_blocks_for(count) > superblock.s_free_blocks_count)
         return;
     for (uint32_t index = 0; index < 15; ++index)
@@ -1028,7 +1001,7 @@ void deallocate_node(uint32_t inode) {
 
 static bool free_locations(const uint32_t *locations, uint32_t blocks,
                            uint32_t depth, uint32_t *last_group) {
-    if (depth > 3) return false;
+    if (depth > 2) return false;
     uint32_t capacity = 1;
     for (uint32_t level = 0; level < depth; ++level)
         capacity *= POINTERS_PER_BLOCK;
@@ -1049,7 +1022,7 @@ static bool free_locations(const uint32_t *locations, uint32_t blocks,
 }
 
 void deallocate_blocks(void *loc, uint32_t blocks) {
-    if (!ready || loc == 0 || blocks == 0 || blocks >= TRIPLE_END) return;
+    if (!ready || loc == 0 || blocks == 0 || blocks >= DOUBLE_END) return;
     uint32_t locations[15];
     memcpy(locations, loc, sizeof(locations));
     uint32_t direct = blocks > DIRECT_BLOCKS ? DIRECT_BLOCKS : blocks;
@@ -1074,10 +1047,6 @@ void deallocate_blocks(void *loc, uint32_t blocks) {
         }
         blocks -= doubly;
     }
-    if (blocks != 0 && !free_indirect_tree(locations[14], 3, blocks)) {
-        ready = false;
-        return;
-    }
     (void)persist_metadata();
 }
 
@@ -1085,7 +1054,7 @@ uint32_t deallocate_block(uint32_t *locations, uint32_t blocks,
                           struct BlockBuffer *bitmap, uint32_t depth,
                           uint32_t *last_bgd, bool bgd_loaded) {
     (void)bgd_loaded;
-    if (!ready || locations == 0 || blocks == 0 || depth > 3)
+    if (!ready || locations == 0 || blocks == 0 || depth > 2)
         return GROUPS_COUNT;
     uint32_t last = GROUPS_COUNT;
     if (!free_locations(locations, blocks, depth, &last) ||
