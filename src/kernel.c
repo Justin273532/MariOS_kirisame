@@ -5,11 +5,8 @@
 #include "header/cpu/interrupt.h"
 #include "header/driver/framebuffer.h"
 #include "header/driver/keyboard.h"
-#if KERNEL_TEST_MODE == 0
 #include "header/filesystem/ext2.h"
-#else
 extern void kernel_test_run(void);
-#endif
 
 void kernel_setup(void) {
     load_gdt(&_gdt_gdtr);
@@ -18,33 +15,21 @@ void kernel_setup(void) {
     activate_keyboard_interrupt();
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
+        int row = 0, col = 0;
     keyboard_state_activate();
-#if KERNEL_TEST_MODE > 0
-    kernel_test_run();
-#else
-    initialize_filesystem_ext2();
-#endif
-    /* Book 1.3.3 (p. 60): echo input and handle basic line editing. */
-    uint32_t cursor = 0;
-    uint32_t line_start = 0;
     while (true) {
         char c;
         get_keyboard_buffer(&c);
         if (c) {
-            if (c == '\n') {
-                if (cursor < 80 * 25)
-                    cursor = ((cursor / 80) + 1) * 80;
-                line_start = cursor;
-            } else if (c == '\b') {
-                if (cursor > line_start) {
-                    --cursor;
-                    framebuffer_write(cursor / 80, cursor % 80, ' ', 0xF, 0);
-                }
-            } else if (cursor < 80 * 25) {
-                framebuffer_write(cursor / 80, cursor % 80, c, 0xF, 0);
-                ++cursor;
+            framebuffer_write(row, col, c, 0xF, 0);
+            if (col >= FRAMEBUFFER_WIDTH) {
+                ++row;
+                col = 0;
+            } else {
+                ++col;
             }
+           framebuffer_set_cursor(row, col);
         }
-        framebuffer_set_cursor(cursor / 80, cursor % 80);
     }
 }
+

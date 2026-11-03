@@ -39,11 +39,6 @@ static bool down[256];
 static uint16_t modifiers;
 static uint8_t pause_position;
 
-/* Asynchronous ED/LED-mask exchange. Never wait inside IRQ1. Foreground polls
- * also service a busy controller. ACK/RESEND bytes never become key events. */
-enum LEDPhase { LED_IDLE, LED_SEND_COMMAND, LED_WAIT_COMMAND, LED_SEND_MASK, LED_WAIT_MASK };
-static enum LEDPhase led_phase;
-static uint8_t led_applied = 0xFF, led_sent, led_retries, led_failed = 0xFF;
 
 static uint32_t keyboard_irq_save(void) {
     uint32_t flags;
@@ -55,43 +50,6 @@ static void keyboard_irq_restore(uint32_t flags) {
     __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
 }
 
-static uint8_t led_mask(void) {
-    return ((modifiers & KEY_MOD_SCROLL) ? 1 : 0) |
-           ((modifiers & KEY_MOD_NUM) ? 2 : 0) |
-           ((modifiers & KEY_MOD_CAPS) ? 4 : 0);
-}
-
-static void service_leds(void) {
-    uint8_t desired = led_mask();
-    if (led_phase == LED_IDLE && desired != led_applied && desired != led_failed) {
-        led_phase = LED_SEND_COMMAND;
-        led_retries = 0;
-    }
-    if ((led_phase != LED_SEND_COMMAND && led_phase != LED_SEND_MASK) ||
-        (in(0x64) & 2)) return;
-    if (led_phase == LED_SEND_COMMAND) {
-        led_phase = LED_WAIT_COMMAND;
-        out(KEYBOARD_DATA_PORT, 0xED);
-    } else {
-        led_sent = desired;
-        led_phase = LED_WAIT_MASK;
-        out(KEYBOARD_DATA_PORT, led_sent);
-    }
-}
-
-static void led_response(uint8_t byte) {
-    if (led_phase != LED_WAIT_COMMAND && led_phase != LED_WAIT_MASK) return;
-    if (byte == 0xFA) {
-        if (led_phase == LED_WAIT_COMMAND) led_phase = LED_SEND_MASK;
-        else { led_applied = led_sent; led_phase = LED_IDLE; led_failed = 0xFF; }
-        led_retries = 0;
-    } else if (++led_retries <= 3) {
-        led_phase = led_phase == LED_WAIT_COMMAND ? LED_SEND_COMMAND : LED_SEND_MASK;
-    } else {
-        led_failed = led_mask();
-        led_phase = LED_IDLE;
-    }
-}
 
 void keyboard_state_activate(void) {
     uint32_t flags = keyboard_irq_save();
@@ -99,7 +57,6 @@ void keyboard_state_activate(void) {
     keyboard_state.keyboard_buffer = 0;
     keyboard_state.keyboard_input_on = true;
     /* Retain held modifiers and prefixes: activation can occur mid-sequence. */
-    service_leds();
     keyboard_irq_restore(flags);
 }
 
@@ -114,7 +71,6 @@ void keyboard_state_deactivate(void) {
 bool keyboard_read_event(struct KeyboardEvent *event) {
     if (event == 0) return false;
     uint32_t flags = keyboard_irq_save();
-    service_leds();
     bool available = queued != 0;
     if (available) {
         *event = events[tail];
@@ -197,7 +153,6 @@ static void translate(struct KeyboardEvent *event) {
 
 void keyboard_handle_scancode(uint8_t scancode) {
     if (scancode == 0xFA || scancode == 0xFE) {
-        led_response(scancode);
         return;
     }
     if (pause_position) {
@@ -249,6 +204,5 @@ void keyboard_isr(void) {
     /* Exactly one data read per IRQ, even while input is disabled. No loops. */
     uint8_t scancode = in(KEYBOARD_DATA_PORT);
     keyboard_handle_scancode(scancode);
-    service_leds();
     pic_ack(IRQ_KEYBOARD);
 }
