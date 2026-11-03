@@ -68,6 +68,14 @@ debug: all
 clean:
 	python3 tools/clean_build.py
 
+inserter:
+	@$(CC) -Wno-builtin-declaration-mismatch -g -I$(SOURCE_FOLDER) \
+		$(SOURCE_FOLDER)/stdlib/string.c \
+		$(SOURCE_FOLDER)/filesystem/ext2.c \
+		$(SOURCE_FOLDER)/external/external-inserter.c \
+		-o $(OUTPUT_FOLDER)/inserter
+
+
 test-disk:
 	$(MAKE) TEST_MODE=1 iso
 	python3 tests/run_qemu_tests.py --mode disk
