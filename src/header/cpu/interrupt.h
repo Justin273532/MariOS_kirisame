@@ -135,7 +135,9 @@ struct TSSEntry {
     uint32_t esp0;     // Stack pointer to load when changing to kernel mode
     uint32_t ss0;      // Stack segment to load when changing to kernel mode
     // Unused variables
-    uint32_t unused_register[23];
+    uint32_t unused_register[22];
+    uint16_t trap;
+    uint16_t iomap_base;
 } __attribute__((packed));
 
 // Set kernel stack in TSS
@@ -167,9 +169,9 @@ void pic_remap(void);
  * Again, this function is not for normal function call, all parameter will be automatically set when interrupt is called.
  * @param frame Information about CPU during interrupt is raised
  */
-void main_interrupt_handler(struct InterruptFrame frame);
+uint32_t main_interrupt_handler(struct InterruptFrame frame);
 
-/* A software-interrupt regression counter; vector 0x30 is reserved for it. */
+/* A software-interrupt regression counter; kernel-origin int 0x30 uses it. */
 extern volatile uint32_t interrupt_test_count;
 
 #endif

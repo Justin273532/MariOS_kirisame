@@ -2,6 +2,9 @@ bits 32
 global loader       ; the entry symbol for ELF
 global load_gdt     ; load GDT table
 extern kernel_setup ; kernel
+extern _paging_kernel_page_directory
+extern _paging_kernel_page_table
+KERNEL_BASE equ 0xC0000000
 
 KERNEL_STACK_SIZE equ 2097152        ; required 2 MiB kernel stack
 MAGIC_NUMBER      equ 0x1BADB002     ; define the magic number constant
@@ -24,18 +27,50 @@ align 4                              ; the code must be 4 byte aligned
     dd CHECKSUM                      ; and the checksum
 
 
-section .text                                  ; start of the text (code) 
-loader:                                        ; the loader label (defined as entry point in linker script)
+section .setup.text
+; GRUB enters the physical address; symbols retain higher-half relocation.
+loader equ (bootstrap - KERNEL_BASE)
+bootstrap:
     cli
     cld
-    mov  esp, kernel_stack + KERNEL_STACK_SIZE ; setup stack register to proper location
-    xor  ebp, ebp
+    mov esi, ebx
+    mov edi, _paging_kernel_page_directory - KERNEL_BASE
+    xor eax, eax
+    mov ecx, 1024
+    rep stosd
+    mov edi, _paging_kernel_page_table - KERNEL_BASE
+    mov eax, 3
+    mov ecx, 1024
+.fill:
+    stosd
+    add eax, 0x1000
+    loop .fill
+    mov eax, _paging_kernel_page_table - KERNEL_BASE
+    or eax, 3
+    mov [_paging_kernel_page_directory - KERNEL_BASE], eax
+    mov [_paging_kernel_page_directory - KERNEL_BASE + 768*4], eax
+    mov eax, _paging_kernel_page_directory - KERNEL_BASE
+    or eax, 3
+    mov [_paging_kernel_page_directory - KERNEL_BASE + 1023*4], eax
+    and eax, 0xFFFFF000
+    mov cr3, eax
+    mov eax, cr0
+    or eax, 0x80010000             ; PG and supervisor write protection, no PSE
+    mov cr0, eax
+    mov eax, higher_half
+    jmp eax
+
+section .text
+higher_half:
+    mov esp, kernel_stack_top
+    xor ebp, ebp
+    sub esp, 12
+    push esi                     ; physical Multiboot info, stack aligned for GCC
     call kernel_setup
 .loop:
     cli
     hlt
-    jmp .loop                                  ; loop forever
-
+    jmp .loop
 
 ; More details: https://en.wikibooks.org/wiki/X86_Assembly/Protected_Mode
 load_gdt:
@@ -62,3 +97,27 @@ flush_cs:
     ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits
+
+section .text
+global kernel_execute_user_program
+kernel_execute_user_program:
+    mov ecx, [esp+4]
+    mov edx, [esp+8]
+    mov ax, 0x23
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    push dword 0x23
+    push edx
+    push dword 0x202              ; IF=1, IOPL=0, DF=0
+    push dword 0x1B
+    push ecx
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    iret

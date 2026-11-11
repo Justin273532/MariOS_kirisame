@@ -1,11 +1,11 @@
 #include "header/cpu/gdt.h"
+#include "header/cpu/interrupt.h"
 
 _Static_assert(sizeof(struct SegmentDescriptor) == 8, "GDT descriptor size");
 _Static_assert(sizeof(struct GDTR) == 6, "32-bit GDTR size");
 
 struct GlobalDescriptorTable global_descriptor_table = {
     .table = {
-        /* Index 0: Null descriptor (Book section 0.3.2). */
         {
             .segment_low = 0,
             .base_low = 0,
@@ -53,19 +53,28 @@ struct GlobalDescriptorTable global_descriptor_table = {
             .granularity = 1,
             .base_high = 0,
         },
-        3nv{/* TODO: User   Code Descriptor */},
-        {/* TODO: User   Data Descriptor */},
+        /* Flat ring-3 code and data; selectors acquire RPL 3 on entry. */
         {
-            .segment_high      = (sizeof(struct TSSEntry) & (0xF << 16)) >> 16,
-            .segment_low       = sizeof(struct TSSEntry),
+            .segment_low = 0xFFFF, .segment_high = 0xF,
+            .type_bit = 0xA, .non_system = 1, .privilege = 3,
+            .present = 1, .default_32 = 1, .granularity = 1,
+        },
+        {
+            .segment_low = 0xFFFF, .segment_high = 0xF,
+            .type_bit = 0x2, .non_system = 1, .privilege = 3,
+            .present = 1, .default_32 = 1, .granularity = 1,
+        },
+        {
+            .segment_high      = ((sizeof(struct TSSEntry) - 1) >> 16) & 0xF,
+            .segment_low       = sizeof(struct TSSEntry) - 1,
             .base_high         = 0,
             .base_mid          = 0,
             .base_low          = 0,
             .non_system        = 0,    // S bit
             .type_bit          = 0x9,
             .privilege         = 0,    // DPL
-            .valid_bit         = 1,    // P bit
-            .opr_32_bit        = 1,    // D/B bit
+            .present           = 1,
+            .default_32        = 0,    // Reserved for a 32-bit available TSS
             .long_mode         = 0,    // L bit
             .granularity       = 0,    // G bit
         },

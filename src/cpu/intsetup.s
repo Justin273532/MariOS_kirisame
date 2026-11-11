@@ -33,6 +33,8 @@ call_generic_handler:
     mov ecx, 17
     rep movsd
     call main_interrupt_handler
+    ; Return EAX explicitly; the C argument remains a by-value 68-byte copy.
+    mov [ebp+28], eax
     mov esp, ebp
 
     popad

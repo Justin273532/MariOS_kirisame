@@ -1,4 +1,7 @@
 #include "header/cpu/interrupt.h"
+#include "header/cpu/gdt.h"
+#include "header/memory/paging.h"
+#include "header/user/syscall.h"
 #include "header/cpu/portio.h"
 #include "header/driver/keyboard.h"
 
@@ -41,16 +44,18 @@ void pic_remap(void) {
     out(PIC2_DATA, PIC_DISABLE_ALL_MASK);
 }
 
+_Static_assert(sizeof(struct TSSEntry) == 104, "32-bit TSS size");
+_Static_assert(offsetof(struct TSSEntry, iomap_base) == 102, "TSS I/O map offset");
+
+static uint8_t privilege_stack[16384] __attribute__((aligned(16)));
 struct TSSEntry _interrupt_tss_entry = {
     .ss0  = GDT_KERNEL_DATA_SEGMENT_SELECTOR,
+    .iomap_base = sizeof(struct TSSEntry),
 };
 
 void set_tss_kernel_current_stack(void) {
-    uint32_t stack_ptr;
-    // Reading base stack frame instead esp
-    __asm__ volatile ("mov %%ebp, %0": "=r"(stack_ptr) : /* <Empty> */);
-    // Add 8 because 4 for ret address and other 4 is for stack_ptr variable
-    _interrupt_tss_entry.esp0 = stack_ptr + 8; 
+    /* A dedicated ring-0 stack does not depend on GCC retaining EBP at -O2. */
+    _interrupt_tss_entry.esp0 = (uintptr_t)(privilege_stack + sizeof(privilege_stack));
 }
 
 
@@ -58,14 +63,24 @@ void activate_keyboard_interrupt(void) {
     out(PIC1_DATA, in(PIC1_DATA) & ~(1 << IRQ_KEYBOARD));
 }
 
-void main_interrupt_handler(struct InterruptFrame frame) {
+uint32_t main_interrupt_handler(struct InterruptFrame frame) {
     if (frame.int_number == PIC1_OFFSET + IRQ_KEYBOARD) {
         keyboard_isr();
     } else if (frame.int_number >= PIC1_OFFSET &&
                frame.int_number < PIC2_OFFSET + 8) {
         pic_ack(frame.int_number - PIC1_OFFSET);
     } else if (frame.int_number == 0x30) {
+        if ((frame.int_stack.cs & 3) == 3)
+            return syscall_dispatch(frame.cpu.general.eax, frame.cpu.general.ebx,
+                                    frame.cpu.general.ecx, frame.cpu.general.edx);
         ++interrupt_test_count;
+    } else if (frame.int_number == 14) {
+        uint32_t address;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(address));
+        if (paging_handle_page_fault(address, frame.int_stack.error_code)) return frame.cpu.general.eax;
+        static const char failed[] = "CPU EXCEPTION 0x0E invalid page fault\n";
+        for (uint32_t i = 0; i < sizeof(failed) - 1; ++i) out(0xE9, failed[i]);
+        for (;;) __asm__ volatile("cli; hlt");
     } else if (frame.int_number < 32) {
         static const char message[] = "CPU EXCEPTION 0x";
         static const char hex[] = "0123456789ABCDEF";
@@ -77,4 +92,5 @@ void main_interrupt_handler(struct InterruptFrame frame) {
         for (;;)
             __asm__ volatile("cli; hlt");
     }
+    return frame.cpu.general.eax;
 }
