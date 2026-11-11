@@ -7,7 +7,8 @@
 #define ATA_POLL_LIMIT 1000000u
 
 static bool last_error;
-static uint32_t device_sectors;
+static uint32_t device_sectors[2];
+static uint8_t active_device;
 
 bool disk_has_error(void) { return last_error; }
 
@@ -48,12 +49,12 @@ static bool wait_status(bool data, bool check_error) {
     return false;
 }
 
-static bool select_master(uint32_t lba) {
+static bool select_device(uint32_t lba) {
     /* Polling driver: suppress device IRQs, select primary master. */
     out(ATA_CONTROL, 2);
     if (!wait_status(false, false))
         return false;
-    out(0x1F6, 0xE0 | ((lba >> 24) & 0x0F));
+    out(0x1F6, 0xE0 | (active_device << 4) | ((lba >> 24) & 0x0F));
     settle();
     if (!wait_status(false, false))
         return false;
@@ -64,8 +65,8 @@ static bool select_master(uint32_t lba) {
  * before READ/WRITE prevents a crossing request from changing its valid prefix.
  * This fixed primary-master driver does not support hot swapping devices. */
 static bool identify_capacity(void) {
-    if (device_sectors != 0) return true;
-    if (!select_master(0)) return false;
+    if (device_sectors[active_device] != 0) return true;
+    if (!select_device(0)) return false;
     out(0x1F2, 0);
     out(0x1F3, 0);
     out(0x1F4, 0);
@@ -87,7 +88,7 @@ static bool identify_capacity(void) {
         last_error = true;
         return false;
     }
-    device_sectors = sectors;
+    device_sectors[active_device] = sectors;
     return true;
 }
 
@@ -99,11 +100,11 @@ static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command)
         return false;
     }
     if (!identify_capacity()) return false;
-    if (lba >= device_sectors || count > device_sectors - lba) {
+    if (lba >= device_sectors[active_device] || count > device_sectors[active_device] - lba) {
         last_error = true;
         return false;
     }
-    if (!select_master(lba)) return false;
+    if (!select_device(lba)) return false;
     out(0x1F1, 0);
     out(0x1F2, count);
     out(0x1F3, (uint8_t)lba);
@@ -114,7 +115,7 @@ static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command)
     return true;
 }
 
-void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
+static void device_read(void *ptr, uint32_t lba, uint8_t count) {
     if (!begin(ptr, lba, count, 0x20))
         return;
     uint8_t *bytes = ptr;
@@ -131,7 +132,7 @@ void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
     (void)wait_status(false, true);
 }
 
-void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
+static void device_write(const void *ptr, uint32_t lba, uint8_t count) {
     if (!begin(ptr, lba, count, 0x30))
         return;
     const uint8_t *bytes = ptr;
@@ -150,4 +151,27 @@ void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
     out(ATA_STATUS, 0xE7); /* FLUSH CACHE: completion precedes API return. */
     settle();
     (void)wait_status(false, true);
+}
+
+/* A separate primary-slave device backs swap; filesystem LBAs stay on master. */
+void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
+    active_device = 0;
+    device_read(ptr, lba, count);
+}
+void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
+    active_device = 0;
+    device_write(ptr, lba, count);
+}
+void read_swap_blocks(void *ptr, uint32_t lba, uint8_t count) {
+    active_device = 1;
+    device_read(ptr, lba, count);
+}
+void write_swap_blocks(const void *ptr, uint32_t lba, uint8_t count) {
+    active_device = 1;
+    device_write(ptr, lba, count);
+}
+uint32_t disk_swap_capacity(void) {
+    active_device = 1;
+    last_error = false;
+    return identify_capacity() ? device_sectors[1] : 0;
 }
