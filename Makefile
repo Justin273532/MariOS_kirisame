@@ -8,6 +8,10 @@ ISO_NAME := OS2025
 DISK_NAME := storage
 DISK_IMAGE ?= $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 TEST_MODE ?= 0
+SWAP_IMAGE ?=
+QEMU_MEMORY ?= 64M
+SWAP_DRIVE = $(if $(strip $(SWAP_IMAGE)),-drive file=$(SWAP_IMAGE)$(comma)format=raw$(comma)if=ide$(comma)index=1$(comma)media=disk,)
+comma := ,
 BUILD_DIR := $(if $(filter 0,$(TEST_MODE)),$(OUTPUT_FOLDER),$(OUTPUT_FOLDER)/test-$(TEST_MODE))
 OBJ_DIR := $(BUILD_DIR)/obj
 KERNEL := $(BUILD_DIR)/kernel
@@ -19,13 +23,12 @@ CFLAGS := -std=gnu11 -m32 -g -O2 -Wall -Wextra -Werror -ffreestanding \
           -MMD -MP -Isrc -DKERNEL_TEST_MODE=$(TEST_MODE)
 AFLAGS := -f elf32 -g -F dwarf
 LFLAGS := -T src/linker.ld -melf_i386
-SOURCES := src/kernel.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c)
-ifneq ($(TEST_MODE),0)
-SOURCES += tests/kernel_tests.c
-endif
-ifeq ($(TEST_MODE),3)
-SOURCES += tests/keyboard_tests.c
-endif
+SOURCES := src/kernel.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c src/memory/*.c)
+TEST_SOURCES_1 := tests/kernel/disk.c
+TEST_SOURCES_2 := tests/kernel/filesystem.c
+TEST_SOURCES_4 := tests/kernel/paging.c
+TEST_SOURCES_3 := tests/kernel/baseline.c tests/kernel/keyboard.c
+SOURCES += $(TEST_SOURCES_$(TEST_MODE))
 ASM_SOURCES := src/kernel-entrypoint.s src/cpu/intsetup.s
 OBJECTS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(SOURCES)) $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES))
 
@@ -58,22 +61,24 @@ disk:
 
 run: all
 	@test -f "$(DISK_IMAGE)" || { echo 'Create a NEW image explicitly with make disk first.'; exit 1; }
-	qemu-system-i386 -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
+	qemu-system-i386 -m $(QEMU_MEMORY) $(SWAP_DRIVE) -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
 
 debug: all
 	@test -f "$(DISK_IMAGE)" || { echo 'Create a NEW image explicitly with make disk first.'; exit 1; }
-	qemu-system-i386 -s -S -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
+	qemu-system-i386 -m $(QEMU_MEMORY) $(SWAP_DRIVE) -s -S -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
 
 # Clean only generated build outputs. Persistent disks and test evidence survive.
 clean:
 	python3 tools/clean_build.py
 
-inserter:
-	@$(CC) -Wno-builtin-declaration-mismatch -g -I$(SOURCE_FOLDER) \
-		$(SOURCE_FOLDER)/stdlib/string.c \
-		$(SOURCE_FOLDER)/filesystem/ext2.c \
-		$(SOURCE_FOLDER)/external/external-inserter.c \
-		-o $(OUTPUT_FOLDER)/inserter
+HOST_CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror -Isrc
+.PHONY: inserter
+inserter: $(OUTPUT_FOLDER)/inserter
+$(OUTPUT_FOLDER)/host-ext2.o: src/filesystem/ext2.c src/header/filesystem/ext2.h Makefile
+	@mkdir -p $(OUTPUT_FOLDER)
+	$(CC) $(HOST_CFLAGS) -MMD -MP -Dread=ext2_read -Dwrite=ext2_write -Ddelete=ext2_delete -c $< -o $@
+$(OUTPUT_FOLDER)/inserter: src/external/external-inserter.c $(OUTPUT_FOLDER)/host-ext2.o
+	$(CC) $(HOST_CFLAGS) $^ -o $@
 
 
 test-disk:
@@ -94,6 +99,64 @@ test-host:
 test-boot: iso
 	python3 tests/run_boot_test.py
 
-test: test-disk test-baseline test-host test-fs test-boot
+test: test-disk test-baseline test-host test-fs test-boot test-paging test-inserter test-user
 
 -include $(OBJECTS:.o=.d)
+
+USER_DIR := $(OUTPUT_FOLDER)/user
+USER_CFLAGS := $(filter-out -DKERNEL_TEST_MODE=%,$(CFLAGS)) -DUSER_PROGRAM
+USER_OBJECTS := $(USER_DIR)/shell.o $(USER_DIR)/string.o $(USER_DIR)/crt0.o
+.PHONY: user insert-shell
+user: $(OUTPUT_FOLDER)/shell
+all: user
+$(USER_DIR)/shell.o: src/user/shell.c src/header/user/syscall.h src/header/filesystem/ext2.h Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(USER_DIR)/string.o: src/stdlib/string.c Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(USER_DIR)/crt0.o: src/user/crt0.s Makefile
+	@mkdir -p $(USER_DIR)
+	$(ASM) $(AFLAGS) $< -o $@
+$(OUTPUT_FOLDER)/shell.elf: $(USER_OBJECTS) src/user/linker.ld
+	$(LIN) -melf_i386 -T src/user/linker.ld $(USER_OBJECTS) -o $@
+$(OUTPUT_FOLDER)/shell: $(OUTPUT_FOLDER)/shell.elf
+	objcopy -O binary $< $@
+insert-shell: user inserter
+	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/shell 1 "$(DISK_IMAGE)"
+
+.PHONY: test-paging
+test-paging:
+	$(MAKE) TEST_MODE=4 iso
+	python3 -B tests/run_qemu_tests.py --mode paging --timeout 180
+
+.PHONY: test-user-probes test-user test-inserter
+test-user-probes: $(OUTPUT_FOLDER)/probe $(OUTPUT_FOLDER)/protect-memory $(OUTPUT_FOLDER)/protect-io
+$(USER_DIR)/probe.o: tests/user/probe.c Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -DPROBE_ATTACK=0 -c $< -o $@
+$(USER_DIR)/protect-memory.o: tests/user/probe.c Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -DPROBE_ATTACK=1 -c $< -o $@
+$(USER_DIR)/protect-io.o: tests/user/probe.c Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -DPROBE_ATTACK=2 -c $< -o $@
+$(OUTPUT_FOLDER)/probe $(OUTPUT_FOLDER)/protect-memory $(OUTPUT_FOLDER)/protect-io: $(OUTPUT_FOLDER)/%: $(USER_DIR)/%.o $(USER_DIR)/string.o $(USER_DIR)/crt0.o src/user/linker.ld
+	$(LIN) -melf_i386 -T src/user/linker.ld $(filter %.o,$^) -o $@.elf
+	objcopy -O binary $@.elf $@
+test-user: all inserter test-user-probes
+	python3 -B tests/run_user_tests.py
+
+test-inserter: inserter
+	python3 -B tests/run_inserter_tests.py
+-include $(USER_OBJECTS:.o=.d) $(USER_DIR)/probe.d $(USER_DIR)/protect-memory.d $(USER_DIR)/protect-io.d $(OUTPUT_FOLDER)/host-ext2.d
+
+.PHONY: swap
+swap:
+	@test -n "$(SWAP_IMAGE)" || { echo 'Specify a NEW SWAP_IMAGE path explicitly.'; exit 1; }
+	python3 -B tools/create_disk.py "$(SWAP_IMAGE)" 32M
+
+.PHONY: test-tools
+test-tools:
+	python3 -B tests/run_tools_tests.py
+test: test-tools
