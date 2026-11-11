@@ -206,6 +206,7 @@ static void basic_and_errors(void) {
     CHECK(create(1, "empty", NULL, 0) == 0);
     CHECK(lookup(1, "empty") != 0);
     CHECK(ext2_read(request(1, "empty", NULL, 0)) == 0);
+    save_image("empty-file");
     CHECK(remove_entry(1, "empty") == 0);
 
     uint8_t result[1024];
@@ -573,6 +574,46 @@ static void corruption_and_foreign_storage(void) {
     CHECK(lookup(1, ".") == 1 && lookup(1, "..") == 1);
     puts("PASS read failure handling and signature-mismatch formatting");
 }
+static void directory_enumeration_and_move(void) {
+    fresh();
+    uint8_t payload[] = {0, 1, 2, 255, 128, 0, 42};
+    CHECK(create_directory(1, "A") == 0);
+    CHECK(create_directory(1, "B") == 0);
+    uint32_t a = lookup(1, "A"), b = lookup(1, "B");
+    CHECK(create_directory(a, "inner") == 0);
+    uint32_t inner = lookup(a, "inner");
+    CHECK(create(inner, "file", payload, sizeof(payload)) == 0);
+    struct EXT2DirectoryItem item;
+    CHECK(ext2_list(1, 0, &item) == 0 && item.inode == a && item.name_len == 1 && item.name[0] == 'A');
+    CHECK(ext2_list(1, 1, &item) == 0 && item.inode == b);
+    CHECK(ext2_list(1, 2, &item) == 1);
+    CHECK(ext2_list(0, 0, &item) == -1 && ext2_list(1, 0, NULL) == -1);
+    CHECK(ext2_lookup(request(1, "A", NULL, 0), &item) == 0 && item.file_type == EXT2_FT_DIR);
+    CHECK(ext2_lookup(request(1, "absent", NULL, 0), &item) == 1);
+    CHECK(ext2_move(request(a, "inner", NULL, 0), b, "moved", 5) == 0);
+    CHECK(lookup(a, "inner") == 0 && lookup(b, "moved") == inner && lookup(inner, "..") == b);
+    CHECK(ext2_move(request(inner, "file", NULL, 0), inner, "renamed", 7) == 0);
+    verify_file(inner, "renamed", payload, sizeof(payload));
+    CHECK(create(a, "taken", payload, sizeof(payload)) == 0);
+    uint8_t *before = snapshot();
+    CHECK(ext2_move(request(a, "taken", NULL, 0), inner, "renamed", 7) == 2);
+    CHECK(ext2_move(request(1, "B", NULL, 0), inner, "cycle", 5) == -1);
+    CHECK(ext2_move(request(1, ".", NULL, 0), a, "root", 4) == -1);
+    CHECK(ext2_move(request(1, "absent", NULL, 0), a, "x", 1) == 1);
+    CHECK(memcmp(before, storage, sizeof(storage)) == 0);
+    free(before);
+    CHECK(create(1, "long", payload, sizeof(payload)) == 0);
+    char long_name[256]; memset(long_name, 'n', 255); long_name[255] = 0;
+    CHECK(ext2_move(request(1, "long", NULL, 0), 1, long_name, 255) == 0);
+    CHECK(ext2_move(request(1, long_name, NULL, 0), 1, "short", 5) == 0);
+    verify_file(1, "short", payload, sizeof(payload));
+    CHECK(remove_entry(1, "short") == 0);
+    initialize_filesystem_ext2();
+    CHECK(filesystem_ext2_is_ready() && lookup(inner, "..") == b);
+    verify_file(inner, "renamed", payload, sizeof(payload));
+    save_image("moves");
+    puts("PASS directory enumeration, file/folder move, dotdot, cycles, long rename, restart");
+}
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "Usage: %s NEW_ARTIFACT_DIRECTORY\n", argv[0]);
@@ -599,6 +640,7 @@ int main(int argc, char **argv) {
     repeated_cycles_and_counted_names();
     corrupt_links();
     corruption_and_foreign_storage();
+    directory_enumeration_and_move();
     printf("PASS hosted filesystem: %zu checks, %lu sector reads, %lu sector writes\n",
            checks, disk_reads, disk_writes);
     return 0;

@@ -10,9 +10,11 @@ import subprocess
 import sys
 import tempfile
 import time
+sys.dont_write_bytecode = True
+from evidence import source_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {"disk": 1, "filesystem": 2, "baseline": 3}
+MODES = {"disk": 1, "filesystem": 2, "baseline": 3, "paging": 4}
 KEYBOARD_CASES = [
     ["a"], ["shift", "a"], ["shift_r", "1"], ["caps_lock", "a"],
     ["shift", "a"], ["caps_lock", "a"], ["ctrl", "c"], ["ctrl_r", "spc"],
@@ -64,13 +66,15 @@ def boot(mode, iso, image, folder, number, timeout):
     log = folder / f"boot-{number}.debug.log"
     stderr = folder / f"boot-{number}.stderr.log"
     command = [
-        "qemu-system-i386", "-accel", "tcg", "-m", "64M", "-display", "none",
+        "qemu-system-i386", "-accel", "tcg", "-m", "8M" if mode == "paging" else "64M", "-display", "none",
         "-serial", "none", "-monitor", "none", "-no-reboot", "-boot", "d",
         "-cdrom", str(iso), "-drive",
         f"file={image},format=raw,if=ide,index=0,media=disk",
         "-debugcon", f"file:{log}", "-global", "isa-debugcon.iobase=0xe9",
         "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
     ]
+    if mode == "paging":
+        command += ["-drive", f"file={folder / 'swap.bin'},format=raw,if=ide,index=1,media=disk"]
     if mode == "baseline":
         command += ["-qmp", "stdio"]
     (folder / f"boot-{number}.command.json").write_text(json.dumps(command, indent=2))
@@ -143,6 +147,9 @@ def main():
         raise RuntimeError("Refusing to replace an existing image")
     subprocess.run(["qemu-img", "create", "-f", "raw", str(image), "4M"],
                    cwd=ROOT, check=True)
+    if args.mode == "paging":
+        subprocess.run(["qemu-img", "create", "-f", "raw", str(folder / "swap.bin"), "32M"], cwd=ROOT, check=True)
+    original_image_hash = hashlib.sha256(image.read_bytes()).hexdigest()
     if args.mode == "disk":
         with image.open("r+b") as disk:
             for lba, block in [
@@ -155,10 +162,10 @@ def main():
                 disk.seek(lba * 512)
                 disk.write(block)
     print(f"Test artifacts: {folder}", flush=True)
-    report = {"mode": args.mode, "artifact_directory": str(folder), "passed": False}
+    report = {"mode": args.mode, "artifact_directory": str(folder), "passed": False, "sources": source_manifest()}
     try:
         first = boot(args.mode, iso, image, folder, 1, args.timeout)
-        if args.mode != "baseline":
+        if args.mode not in ("baseline", "paging"):
             expected = "PASS DISK FIRST BOOT" if args.mode == "disk" else "PASS FILESYSTEM FIRST BOOT"
             if expected not in first:
                 raise RuntimeError("First boot did not take expected fresh-image path")
@@ -181,6 +188,8 @@ def main():
             print("PASS second QEMU boot preserves exact disk SHA-256")
             if args.mode == "disk":
                 check_disk_bytes(image)
+        if args.mode == "paging" and hashlib.sha256(image.read_bytes()).hexdigest() != original_image_hash:
+            raise RuntimeError("Swap touched the filesystem device")
         report["passed"] = True
     except Exception as exc:
         report["error"] = str(exc)
