@@ -574,6 +574,45 @@ static void corruption_and_foreign_storage(void) {
     CHECK(lookup(1, ".") == 1 && lookup(1, "..") == 1);
     puts("PASS read failure handling and signature-mismatch formatting");
 }
+static void mount_metadata_guards(void) {
+    /* Serialized kit layout, independent of the driver's in-memory state.
+     * Every case retains the signature and changes only one metadata byte. */
+    const size_t offsets[] = {
+        512 + 24, /* s_first_ino */
+        512 + 20, /* s_first_data_block */
+        512 + 32, /* s_frags_per_group */
+        512 + 8,  /* s_r_blocks_count */
+        512 + 12, /* superblock free block count */
+        512 + 16, /* superblock free inode count */
+        512 + 42, 512 + 43, /* configured preallocation */
+        1024 + 12, 1024 + 14, /* group free counts */
+        1024 + 16, /* allocated directory count */
+        3 * 512, /* reserved block bitmap bit */
+        3 * 512 + 4, /* data block bitmap bit, inconsistent with free count */
+        4 * 512, /* root inode bitmap bit */
+        4 * 512 + 1, /* inode bitmap bit, inconsistent with free count */
+        5 * 512 + 2, /* root i_size alignment */
+        5 * 512 + 6, /* root i_blocks */
+        21 * 512 + 4, /* root '.' record length */
+        21 * 512 + 12, /* root '..' inode */
+    };
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        fresh();
+        storage[offsets[i]] ^= 1;
+        uint8_t *before = snapshot();
+        unsigned long writes_before = disk_writes;
+        initialize_filesystem_ext2();
+        if (filesystem_ext2_is_ready())
+            fprintf(stderr, "Unexpected mount of corrupt metadata at byte %zu\n", offsets[i]);
+        CHECK(!filesystem_ext2_is_ready());
+        CHECK(create(1, "must-not-write", before, 1) == -1);
+        CHECK(disk_writes == writes_before);
+        CHECK(memcmp(before, storage, sizeof(storage)) == 0);
+        free(before);
+    }
+    fresh();
+    puts("PASS signed metadata corruption refused without changing disk bytes");
+}
 static void directory_enumeration_and_move(void) {
     fresh();
     uint8_t payload[] = {0, 1, 2, 255, 128, 0, 42};
@@ -629,6 +668,7 @@ int main(int argc, char **argv) {
     CHECK(sizeof(struct EXT2Inode) == 70);
     CHECK(sizeof(struct EXT2DirectoryEntry) == 9);
     CHECK(sizeof(struct EXT2BlockGroupDescriptor) == 32);
+    mount_metadata_guards();
     basic_and_errors();
     boundaries_and_fragmentation();
     directory_growth();

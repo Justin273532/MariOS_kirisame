@@ -676,9 +676,15 @@ static bool load_metadata(void) {
     if (superblock.s_magic != EXT2_SUPER_MAGIC ||
         superblock.s_blocks_count != TOTAL_BLOCKS ||
         superblock.s_inodes_count != TOTAL_INODES ||
+        superblock.s_r_blocks_count != 0 ||
+        superblock.s_first_data_block != 1 ||
+        superblock.s_first_ino != ROOT_INODE ||
         superblock.s_blocks_per_group != BLOCKS_PER_GROUP ||
-        superblock.s_inodes_per_group != INODES_PER_GROUP)
+        superblock.s_frags_per_group != BLOCKS_PER_GROUP ||
+        superblock.s_inodes_per_group != INODES_PER_GROUP ||
+        superblock.s_prealloc_blocks != 1 || superblock.s_prealloc_dir_blocks != 1)
         return false;
+    uint32_t free_blocks = 0, free_inodes = 0;
     for (uint32_t group = 0; group < GROUPS_COUNT; ++group) {
         uint32_t base = group * BLOCKS_PER_GROUP;
         uint32_t bitmap = base + (group == 0 ? 3u : 0u);
@@ -688,8 +694,24 @@ static bool load_metadata(void) {
             !read_block(bitmap, &block_maps[group]) ||
             !read_block(bitmap + 1, &inode_maps[group]))
             return false;
+        uint32_t group_free_blocks = 0, group_free_inodes = 0;
+        for (uint32_t local = 0; local < BLOCKS_PER_GROUP; ++local) {
+            bool allocated = bit_get(&block_maps[group], local);
+            if (local < metadata_blocks(group) && !allocated) return false;
+            if (!allocated) ++group_free_blocks;
+        }
+        for (uint32_t local = 0; local < INODES_PER_GROUP; ++local)
+            if (!bit_get(&inode_maps[group], local)) ++group_free_inodes;
+        if (groups.table[group].bg_free_blocks_count != group_free_blocks ||
+            groups.table[group].bg_free_inodes_count != group_free_inodes ||
+            groups.table[group].bg_used_dirs_count > INODES_PER_GROUP - group_free_inodes ||
+            (group == 0 && groups.table[group].bg_used_dirs_count == 0))
+            return false;
+        free_blocks += group_free_blocks;
+        free_inodes += group_free_inodes;
     }
-    return true;
+    return superblock.s_free_blocks_count == free_blocks &&
+           superblock.s_free_inodes_count == free_inodes;
 }
 
 void create_ext2(void) {
@@ -767,7 +789,9 @@ void initialize_filesystem_ext2(void) {
         return;
     }
     struct EXT2Inode root;
-    if (!read_inode(ROOT_INODE, &root) || root.i_mode != EXT2_S_IFDIR) {
+    if (!valid_directory(ROOT_INODE, &root) || root.i_size > DISK_SPACE ||
+        root.i_blocks != total_blocks_for(data_blocks_for_size(root.i_size)) ||
+        !scan_directory(ROOT_INODE, &root, 0, 0, 0, 0, 0)) {
         ready = false;
         return;
     }
