@@ -2,6 +2,7 @@
 #include "header/memory/paging.h"
 #define TEST_PAGES 1536u
 #define TEST_BASE 0x10000000u
+static struct PageDirectory alternate_directory;
 static uint32_t pattern(uint32_t page, uint32_t word, uint32_t round) {
     return 0xA53C1907u ^ page * 7919u ^ word * 104729u ^ round * 0x1234567u;
 }
@@ -13,6 +14,26 @@ void kernel_test_run(void) {
     require((cr0 & 0x80010000u) == 0x80010000u && !(cr4 & 0x10), "FAIL 4 KiB PG/WP without PSE");
     require((uintptr_t)kernel_test_run >= KERNEL_VIRTUAL_BASE, "FAIL higher-half execution");
     require(cr3 == (uintptr_t)&_paging_kernel_page_directory - KERNEL_VIRTUAL_BASE, "FAIL CR3 physical address");
+    require(paging_get_current_page_directory_addr() == &_paging_kernel_page_directory,
+            "FAIL current directory does not match CR3");
+    memcpy(&alternate_directory, &_paging_kernel_page_directory, sizeof(alternate_directory));
+    uint32_t alternate_physical = (uintptr_t)&alternate_directory - KERNEL_VIRTUAL_BASE;
+    alternate_directory.table[1023].value = alternate_physical | 3;
+    uint32_t free_before_switch = page_manager_state.free_page_frame_count;
+    __asm__ volatile("mov %0, %%cr3" : : "r"(alternate_physical) : "memory");
+    require(paging_get_current_page_directory_addr() == &alternate_directory,
+            "FAIL current directory is hardcoded instead of reading active CR3");
+    require(paging_get_page_table(&alternate_directory, 0) == NULL &&
+            paging_get_page_table(&_paging_kernel_page_directory, 0) == NULL,
+            "FAIL M3 mapping mixes foreign address-space state");
+    require(!paging_allocate_user_page_frame(&_paging_kernel_page_directory, (void *)TEST_BASE),
+            "FAIL allocation accepted under foreign CR3");
+    require(!paging_free_user_page_frame(&_paging_kernel_page_directory, (void *)TEST_BASE),
+            "FAIL free accepted under foreign CR3");
+    paging_release_user_pages();
+    require(page_manager_state.free_page_frame_count == free_before_switch,
+            "FAIL foreign CR3 changed frame bookkeeping");
+    __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
     require(!_paging_kernel_page_directory.table[0].value, "FAIL identity mapping removed");
     require(!(_paging_kernel_page_directory.table[768].value & 4), "FAIL kernel supervisor protection");
     require(paging_statistics().memory_bytes <= 8u * 1024 * 1024, "FAIL detected small RAM");

@@ -7,7 +7,12 @@
 #define USER 4u
 #define SWAPPED 0x200u
 #define ADDRESS_MASK 0xFFFFF000u
-#define DIRECT_TABLE_COUNT (SYSTEM_MEMORY_MB / 4u)
+/* Each table covers 4 MiB; retain a partial final table for caps such as 9 MiB. */
+#define DIRECT_TABLE_COUNT ((SYSTEM_MEMORY_MB + 3u) / 4u)
+
+_Static_assert(SYSTEM_MEMORY_MB >= 4u &&
+               SYSTEM_MEMORY_MB <= (RECURSIVE_PAGE_DIRECTORY_INDEX - 768u) * 4u,
+               "direct map must cover the reserved kernel and leave the recursive PDE free");
 
 _Static_assert(sizeof(struct PageDirectoryEntryFlag) == 1, "PDE flags");
 _Static_assert(sizeof(struct PageTableEntryFlag) == 1, "PTE flags");
@@ -32,7 +37,9 @@ static uint32_t physical(const void *ptr) { return (uintptr_t)ptr - KERNEL_VIRTU
 static void *direct(uint32_t frame) { return (void *)(KERNEL_VIRTUAL_BASE + frame * PAGE_FRAME_SIZE); }
 void flush_single_tlb(void *addr) { __asm__ volatile("invlpg (%0)" : : "r"(addr) : "memory"); }
 struct PageDirectory *paging_get_current_page_directory_addr(void) {
-    return &_paging_kernel_page_directory;
+    uint32_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    return (struct PageDirectory *)(KERNEL_VIRTUAL_BASE + (cr3 & ADDRESS_MASK));
 }
 static uint32_t reserve_frame(void) {
     for (uint32_t i = KERNEL_RESERVED_PAGE_FRAME_COUNT; i < memory_frames; ++i) {
@@ -81,11 +88,15 @@ struct PagingStatistics paging_statistics(void) { return statistics; }
 static uint32_t acquire_frame(void);
 
 static struct PageTable *lookup_table(uint32_t index) {
+    /* M3 owns one address space. Reject foreign CR3 instead of mixing state;
+     * page/swap ownership per process belongs to the Chapter 4 change. */
+    if (paging_get_current_page_directory_addr() != &_paging_kernel_page_directory) return NULL;
     uint32_t pde = _paging_kernel_page_directory.table[index].value;
     return (pde & PRESENT) ? direct((pde & ADDRESS_MASK) / PAGE_FRAME_SIZE) : NULL;
 }
 struct PageTable *paging_get_page_table(struct PageDirectory *dir, uint32_t index) {
-    if (dir != paging_get_current_page_directory_addr() || index >= 768) return NULL;
+    if (dir != &_paging_kernel_page_directory ||
+        dir != paging_get_current_page_directory_addr() || index >= 768) return NULL;
     struct PageTable *table = lookup_table(index);
     if (table != NULL) return table;
     /* Page-table frames remain resident. They must never be chosen as victims. */
@@ -143,7 +154,8 @@ bool paging_allocate_check(uint32_t amount) {
 }
 bool paging_allocate_user_page_frame(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
-    if (address >= KERNEL_VIRTUAL_BASE || (address & 4095) || dir != &_paging_kernel_page_directory) return false;
+    if (address >= KERNEL_VIRTUAL_BASE || (address & 4095) || dir != &_paging_kernel_page_directory ||
+        dir != paging_get_current_page_directory_addr()) return false;
     uint32_t record = 0;
     while (record < PAGING_MAX_USER_PAGES && user_pages[record].allocated) ++record;
     if (record == PAGING_MAX_USER_PAGES) return false;
@@ -162,7 +174,8 @@ bool paging_allocate_user_page_frame(struct PageDirectory *dir, void *virt) {
 }
 bool paging_free_user_page_frame(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
-    if (dir != &_paging_kernel_page_directory || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
+    if (dir != &_paging_kernel_page_directory || dir != paging_get_current_page_directory_addr() ||
+        address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
     for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i) {
         if (!user_pages[i].allocated || user_pages[i].address != address) continue;
         struct PageTableEntry *entry = lookup_entry(address);
@@ -222,6 +235,7 @@ bool paging_handle_page_fault(uint32_t address, uint32_t error) {
     return true;
 }
 void paging_release_user_pages(void) {
+    if (paging_get_current_page_directory_addr() != &_paging_kernel_page_directory) return;
     for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i)
         if (user_pages[i].allocated)
             (void)paging_free_user_page_frame(&_paging_kernel_page_directory, (void *)user_pages[i].address);
