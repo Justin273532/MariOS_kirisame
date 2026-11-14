@@ -17,6 +17,7 @@
 #define RECURSIVE_PAGE_DIRECTORY_INDEX 1023u
 #define PAGING_MAX_USER_PAGES 8192u
 #define PAGING_SWAP_SLOTS 8192u
+#define PAGING_DIRECTORY_TABLE_MAX_COUNT 32u
 
 struct PageDirectoryEntryFlag {
     uint8_t present_bit : 1, write_bit : 1, us_bit : 1, write_through : 1;
@@ -63,6 +64,20 @@ extern struct PageDirectory _paging_kernel_page_directory;
 extern struct PageTable _paging_kernel_page_table;
 extern struct PageManagerState page_manager_state;
 
+/**
+ * Create a page directory with the kernel higher-half mappings.
+ * Returns NULL when the directory limit or physical memory is exhausted.
+ */
+struct PageDirectory *paging_create_new_page_directory(void);
+
+/**
+ * Free an inactive page directory and its page tables.
+ * The kernel directory and active directory cannot be freed.
+ */
+bool paging_free_page_directory(struct PageDirectory *page_dir);
+
+/** Activate a page directory previously created or initialized by paging. */
+void paging_use_page_directory(struct PageDirectory *page_dir);
 void paging_initialize(uint32_t memory_bytes);
 bool paging_enable_swap(void);
 struct PagingStatistics paging_statistics(void);

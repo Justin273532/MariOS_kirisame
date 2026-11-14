@@ -65,6 +65,48 @@ void kernel_test_run(void) {
         paging_release_user_pages();
         require(page_manager_state.free_page_frame_count == before, "FAIL repeated cleanup");
     }
-    log_line("PASS 4 KiB higher-half paging, detected RAM, swap faults/exact bytes, resource reuse");
+    uint32_t directory_free_frames = page_manager_state.free_page_frame_count;
+    struct PageDirectory *first = paging_create_new_page_directory();
+    struct PageDirectory *second = paging_create_new_page_directory();
+    require(first && second, "FAIL page directory allocation");
+    require(first->table[0].value == 0 && first->table[768].value == _paging_kernel_page_directory.table[768].value,
+            "FAIL new directory user/kernel mappings");
+    for (uint32_t i = 768; i < RECURSIVE_PAGE_DIRECTORY_INDEX; ++i)
+        require(first->table[i].value == _paging_kernel_page_directory.table[i].value,
+                "FAIL copied kernel higher-half mapping");
+    require((first->table[RECURSIVE_PAGE_DIRECTORY_INDEX].value & 0xFFFFF000) ==
+            ((uintptr_t)first - KERNEL_VIRTUAL_BASE) &&
+            (first->table[RECURSIVE_PAGE_DIRECTORY_INDEX].value & 7) == 3,
+            "FAIL recursive page directory mapping");
+    struct PageTable *first_table = paging_get_page_table(first, 2);
+    struct PageTable *second_table = paging_get_page_table(second, 2);
+    require(first_table && second_table && first_table != second_table &&
+            (first->table[2].value & 0xFFFFF000) != (second->table[2].value & 0xFFFFF000) &&
+            (first->table[2].value & 7) == 7, "FAIL address-space page-table isolation");
+    require(!_paging_kernel_page_directory.table[2].value, "FAIL new address space modified kernel directory");
+    struct PageDirectory *extra[PAGING_DIRECTORY_TABLE_MAX_COUNT - 3];
+    for (uint32_t i = 0; i < PAGING_DIRECTORY_TABLE_MAX_COUNT - 3; ++i) {
+        extra[i] = paging_create_new_page_directory();
+        require(extra[i] != NULL, "FAIL page directory limit allocation");
+    }
+    require(paging_create_new_page_directory() == NULL, "FAIL page directory limit exceeded");
+    for (uint32_t i = 0; i < PAGING_DIRECTORY_TABLE_MAX_COUNT - 3; ++i)
+        require(paging_free_page_directory(extra[i]), "FAIL extra page directory reclamation");
+    require(!paging_free_page_directory(NULL) &&
+            !paging_free_page_directory(&_paging_kernel_page_directory),
+            "FAIL invalid page directory freed");
+    paging_use_page_directory(first);
+    require(paging_get_current_page_directory_addr() == first, "FAIL page directory activation");
+    require(!paging_free_page_directory(first), "FAIL active page directory freed");
+    paging_use_page_directory(NULL);
+    require(paging_get_current_page_directory_addr() == first, "FAIL invalid page directory activated");
+    paging_use_page_directory(&_paging_kernel_page_directory);
+    require(paging_get_current_page_directory_addr() == &_paging_kernel_page_directory,
+            "FAIL return to kernel page directory");
+    require(paging_free_page_directory(first) && paging_free_page_directory(second),
+            "FAIL page directory reclamation");
+    require(page_manager_state.free_page_frame_count == directory_free_frames,
+            "FAIL page directory/page-table frame reclamation");
+    log_line("PASS 4 KiB paging, swap, resource reuse and isolated page directories");
     finish(true);
 }
