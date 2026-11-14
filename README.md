@@ -2,9 +2,9 @@
 
 # MariOS — IF2130
 
-An i386 teaching OS using the IF2130 edition of EXT2. The implementation through
-Chapter 3 includes a higher-half kernel, 4 KiB paging, swap, and a ring-3 shell.
-Chapter 4 processes, scheduling and background applications are not implemented.
+An i386 teaching OS using the IF2130 edition of EXT2. The implementation includes
+a higher-half kernel, 4 KiB paging, swap, a ring-3 shell, processes, round-robin
+scheduling, and a user-mode CMOS clock.
 
 ## Group Members
 
@@ -19,20 +19,21 @@ Use Linux/WSL with GNU Make, GCC with 32-bit support, GNU binutils, NASM,
 genisoimage, QEMU (`qemu-system-i386` and `qemu-img`), and Python 3.
 A graphical display is needed for an interactive QEMU window.
 
-Build kernel, ISO and the separately linked user shell:
+Build kernel, ISO and the separately linked user programs:
 
 ```sh
 make all
 ```
 
-Outputs are `bin/kernel`, `bin/OS2025.iso`, `bin/shell` and `bin/shell.elf`.
-The last file retains user symbols for debugging; the OS loads the flat binary.
+Outputs include `bin/kernel`, `bin/OS2025.iso`, `bin/shell`, and `bin/clock`.
+The `.elf` user files retain symbols for debugging; the OS loads their flat binaries.
 
-Create a **new** filesystem image, insert the shell, and create a separate swap image:
+Create a **new** filesystem image, insert both user programs, and create a separate swap image:
 
 ```sh
 make disk DISK_IMAGE=bin/my-new-disk.bin
 make insert-shell DISK_IMAGE=bin/my-new-disk.bin
+make insert-clock DISK_IMAGE=bin/my-new-disk.bin
 make swap SWAP_IMAGE=bin/my-new-swap.bin
 make run DISK_IMAGE=bin/my-new-disk.bin SWAP_IMAGE=bin/my-new-swap.bin
 ```
@@ -48,7 +49,10 @@ cd directory       cd ..               cd /
 ls [directory]     mkdir directory     cat file
 cp file new-name   rm file             mv file-or-folder destination
 find name          grep pattern file   cat file | grep pattern
+exec program       ps                  kill pid
 ```
+
+Run `exec clock` to start the background clock in the top-right corner.
 
 `find` searches from root, including when the current directory is elsewhere.
 Pipelines can have multiple stages, for example `cat notes | grep alpha | grep one`.
@@ -64,15 +68,16 @@ Reuse the same images on later launches:
 make run DISK_IMAGE=bin/my-new-disk.bin SWAP_IMAGE=bin/my-new-swap.bin
 ```
 
-After changing user-shell source, rebuild/reinsert it explicitly before booting:
+After changing user-program source, rebuild and reinsert the affected programs before booting:
 
 ```sh
 make insert-shell DISK_IMAGE=bin/my-new-disk.bin
+make insert-clock DISK_IMAGE=bin/my-new-disk.bin
 ```
 
-This replaces the `shell` file; it does not recreate the disk. `make run` builds
-source changes but does not insert user binaries automatically. Never recreate
-an image containing saved data to update a program.
+These targets replace their respective files; they do not recreate the disk.
+`make run` builds source changes but does not insert user binaries automatically.
+Never recreate an image containing saved data to update a program.
 
 The initializer **formats** an image whose signature is missing or mismatched.
 Matching signatures with incompatible geometry/metadata are refused. Do not
@@ -130,8 +135,8 @@ make debug DISK_IMAGE=bin/my-new-disk.bin SWAP_IMAGE=bin/my-new-swap.bin
 ```
 
 QEMU starts paused (`-S`) with GDB on port 1234. Kernel symbols are in `bin/kernel`;
-user symbols are in `bin/shell.elf`. The current Chapter 3 kernel uses one user
-address space; process isolation/lifecycle and scheduling belong to Chapter 4.
+user symbols are in `bin/shell.elf` and `bin/clock.elf`. User processes have
+separate address spaces and are scheduled round-robin on timer interrupts.
 
 ## Verification
 
@@ -144,6 +149,7 @@ make test-boot     # Production echo fallback, mount/reboot, image preservation
 make test-paging   # 8 MiB RAM: 4 KiB mappings, swap, exact bytes and reclamation
 make test-inserter # Hosted file/directory insertion, replacement, refused writes
 make test-user     # Production ring 3, protection, shell commands/pipelines/reboot
+make test-clock    # CMOS display updates, process termination and relaunch
 make test-tools    # Image creation and clean preservation in disposable output
 make test          # All suites above
 ```

@@ -23,13 +23,13 @@ CFLAGS := -std=gnu11 -m32 -g -O2 -Wall -Wextra -Werror -ffreestanding \
           -MMD -MP -Isrc -DKERNEL_TEST_MODE=$(TEST_MODE)
 AFLAGS := -f elf32 -g -F dwarf
 LFLAGS := -T src/linker.ld -melf_i386
-SOURCES := src/kernel.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c src/memory/*.c)
+SOURCES := src/kernel.c $(wildcard src/cpu/*.c src/driver/*.c src/stdlib/*.c src/filesystem/*.c src/memory/*.c src/process/*.c src/scheduler/*.c)
 TEST_SOURCES_1 := tests/kernel/disk.c
 TEST_SOURCES_2 := tests/kernel/filesystem.c
 TEST_SOURCES_4 := tests/kernel/paging.c
 TEST_SOURCES_3 := tests/kernel/baseline.c tests/kernel/keyboard.c
 SOURCES += $(TEST_SOURCES_$(TEST_MODE))
-ASM_SOURCES := src/kernel-entrypoint.s src/cpu/intsetup.s
+ASM_SOURCES := src/kernel-entrypoint.s src/cpu/intsetup.s $(wildcard src/scheduler/*.s)
 OBJECTS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(SOURCES)) $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES))
 
 .PHONY: all build kernel iso run debug disk clean test-disk test-baseline test-fs test-host test-boot test
@@ -99,15 +99,15 @@ test-host:
 test-boot: iso
 	python3 tests/run_boot_test.py
 
-test: test-disk test-baseline test-host test-fs test-boot test-paging test-inserter test-user
+test: test-disk test-baseline test-host test-fs test-boot test-paging test-inserter test-user test-clock
 
 -include $(OBJECTS:.o=.d)
 
 USER_DIR := $(OUTPUT_FOLDER)/user
 USER_CFLAGS := $(filter-out -DKERNEL_TEST_MODE=%,$(CFLAGS)) -DUSER_PROGRAM
 USER_OBJECTS := $(USER_DIR)/shell.o $(USER_DIR)/string.o $(USER_DIR)/crt0.o
-.PHONY: user insert-shell
-user: $(OUTPUT_FOLDER)/shell
+.PHONY: user insert-shell insert-clock
+user: $(OUTPUT_FOLDER)/shell $(OUTPUT_FOLDER)/clock
 all: user
 $(USER_DIR)/shell.o: src/user/shell.c src/header/user/syscall.h src/header/filesystem/ext2.h Makefile
 	@mkdir -p $(USER_DIR)
@@ -122,8 +122,17 @@ $(OUTPUT_FOLDER)/shell.elf: $(USER_OBJECTS) src/user/linker.ld
 	$(LIN) -melf_i386 -T src/user/linker.ld $(USER_OBJECTS) -o $@
 $(OUTPUT_FOLDER)/shell: $(OUTPUT_FOLDER)/shell.elf
 	objcopy -O binary $< $@
+$(USER_DIR)/clock.o: src/user/clock.c src/header/user/syscall.h Makefile
+	@mkdir -p $(USER_DIR)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(OUTPUT_FOLDER)/clock.elf: $(USER_DIR)/clock.o $(USER_DIR)/crt0.o src/user/linker.ld
+	$(LIN) -melf_i386 -T src/user/linker.ld $(filter %.o,$^) -o $@
+$(OUTPUT_FOLDER)/clock: $(OUTPUT_FOLDER)/clock.elf
+	objcopy -O binary $< $@
 insert-shell: user inserter
 	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/shell 1 "$(DISK_IMAGE)"
+insert-clock: user inserter
+	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/clock 1 "$(DISK_IMAGE)"
 
 .PHONY: test-paging
 test-paging:
@@ -147,9 +156,13 @@ $(OUTPUT_FOLDER)/probe $(OUTPUT_FOLDER)/protect-memory $(OUTPUT_FOLDER)/protect-
 test-user: all inserter test-user-probes
 	python3 -B tests/run_user_tests.py
 
+.PHONY: test-clock
+test-clock: all inserter
+	python3 -B tests/run_clock_tests.py
+
 test-inserter: inserter
 	python3 -B tests/run_inserter_tests.py
--include $(USER_OBJECTS:.o=.d) $(USER_DIR)/probe.d $(USER_DIR)/protect-memory.d $(USER_DIR)/protect-io.d $(OUTPUT_FOLDER)/host-ext2.d
+-include $(USER_OBJECTS:.o=.d) $(USER_DIR)/clock.d $(USER_DIR)/probe.d $(USER_DIR)/protect-memory.d $(USER_DIR)/protect-io.d $(OUTPUT_FOLDER)/host-ext2.d
 
 .PHONY: swap
 swap:
