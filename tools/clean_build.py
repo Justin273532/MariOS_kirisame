@@ -11,7 +11,7 @@ def clean(root):
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
         for name in ("kernel", "OS2025.iso", "shell", "shell.elf", "inserter", "host-ext2.o", "host-ext2.d",
-                     "probe", "probe.elf", "protect-memory", "protect-memory.elf", "protect-io", "protect-io.elf"):
+                     "probe", "probe.elf", "protect-memory", "protect-memory.elf", "protect-io", "protect-io.elf", "flat-binary"):
             path = directory / name
             if path.is_file() and not path.is_symlink():
                 path.unlink()

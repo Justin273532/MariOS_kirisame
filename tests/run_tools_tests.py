@@ -18,7 +18,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def main():
-    run = Path(tempfile.mkdtemp(prefix='tools-', dir=ROOT / 'bin/tests'))
+    parent = ROOT / 'bin/tests'
+    parent.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix='tools-', dir=parent))
     report = {'passed': False, 'sources': source_manifest()}
     try:
         disk, swap = run / 'keep.bin', run / 'swap.bin'
@@ -41,6 +43,7 @@ def main():
         (run / 'test-4/obj/generated.o').write_text('generated')
         (run / 'kernel').write_text('generated')
         (run / 'shell').write_text('generated')
+        (run / 'flat-binary').write_text('generated')
         link_target = run / 'owner-data'
         link_target.mkdir()
         (link_target / 'keep').write_text('preserved')
@@ -52,7 +55,8 @@ def main():
         module.clean(run)
         require(all(p.exists() and digest(p) == value for p, value in hashes.items()), 'Clean changed retained data')
         require(not (run / 'obj').exists() and not (run / 'test-4/obj').exists() and
-                not (run / 'kernel').exists() and not (run / 'shell').exists(), 'Generated artifacts not cleaned')
+                not (run / 'kernel').exists() and not (run / 'shell').exists() and
+                not (run / 'flat-binary').exists(), 'Generated artifacts not cleaned')
         require((run / 'user').is_symlink(), 'Clean followed output symlink')
         report['passed'] = True
     except Exception as error:

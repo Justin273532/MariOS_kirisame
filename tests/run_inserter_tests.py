@@ -19,7 +19,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def main():
-    run = Path(tempfile.mkdtemp(prefix='inserter-', dir=ROOT / 'bin/tests'))
+    parent = ROOT / 'bin/tests'
+    parent.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix='inserter-', dir=parent))
     disk = run / 'filesystem.bin'
     disk.write_bytes(bytes(4 * 1024 * 1024))
     report = {'passed': False, 'sources': source_manifest(), 'commands': []}
