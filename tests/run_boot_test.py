@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Book keyboard echo loop, remount and disk preservation."""
+"""Check the keyboard echo loop, remount and disk preservation."""
 import argparse
 import hashlib
 import json
@@ -27,11 +27,11 @@ def create_image(path):
                    cwd=ROOT, check=True)
 
 
-def production_boot(iso, image, folder, name, expected, timeout):
+def production_boot(iso, image, folder, name, expected, timeout, memory='64M'):
     log = folder / f"{name}.debug.log"
     errors = folder / f"{name}.stderr.log"
     command = [
-        "qemu-system-i386", "-accel", "tcg", "-m", "64M", "-display", "none",
+        "qemu-system-i386", "-accel", "tcg", "-m", memory, "-display", "none",
         "-serial", "none", "-monitor", "none", "-no-reboot", "-boot", "d",
         "-cdrom", str(iso), "-drive",
         f"file={image},format=raw,if=ide,index=0,media=disk",
@@ -124,7 +124,7 @@ def production_boot(iso, image, folder, name, expected, timeout):
                                    for row in range(25)]
                     if actual_rows == expected_rows:
                         if any(cell >> 8 != 0x0f for cell in cells if cell & 0xff not in (0, 32)):
-                            raise RuntimeError("Echo did not use the Book's white-on-black text")
+                            raise RuntimeError("Echo did not use white-on-black text")
                         responses.append(result)
                         return
                     if time.monotonic() >= deadline:

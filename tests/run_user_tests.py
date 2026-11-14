@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import struct
 import sys
 import tempfile
 import time
@@ -14,6 +13,7 @@ sys.dont_write_bytecode = True
 from run_qemu_tests import ROOT, qmp, wait_qmp_line, key_chord
 from evidence import source_manifest
 from run_boot_test import production_boot
+from check_image import Image
 
 KEYS = {' ': ('spc',), '/': ('slash',), '.': ('dot',), '-': ('minus',),
         '_': ('shift', 'minus'), '|': ('shift', 'backslash'),
@@ -26,7 +26,7 @@ def insert(source, disk):
     subprocess.run([str(ROOT / 'bin/inserter'), str(source), '1', str(disk)], cwd=ROOT, check=True, capture_output=True)
 
 class Guest:
-    def __init__(self, folder, disk, memory='8M', swap_enabled=True):
+    def __init__(self, folder, disk, memory='8M', swap_enabled=True, iso=None):
         self.folder = folder
         self.log = folder / 'debug.log'
         swap = folder / 'swap.bin'
@@ -35,7 +35,7 @@ class Guest:
         self.errors = (folder / 'stderr.log').open('xb')
         command = ['qemu-system-i386', '-accel', 'tcg', '-m', memory, '-display', 'none',
                    '-serial', 'none', '-monitor', 'none', '-no-reboot', '-boot', 'd',
-                   '-cdrom', str(ROOT / 'bin/OS2025.iso'), '-drive',
+                   '-cdrom', str(iso or ROOT / 'bin/OS2025.iso'), '-drive',
                    f'file={disk},format=raw,if=ide,index=0,media=disk',
                    '-debugcon', f'file:{self.log}', '-global', 'isa-debugcon.iobase=0xe9', '-qmp', 'stdio']
         if swap_enabled:
@@ -109,7 +109,8 @@ def require(condition, message):
         raise RuntimeError(message)
 
 def probes(folder):
-    for binary, expected, exception in [('probe', 'USER PROBE PASS', None),
+    for binary, expected, exception in [('flat-binary', 'FLAT BINARY PASS', None),
+                                        ('probe', 'USER PROBE PASS', None),
                                         ('protect-memory', 'PROBE KERNEL READ', '0x0E'),
                                         ('protect-io', 'PROBE PORT IO', '0x0D')]:
         run = folder / binary
@@ -118,6 +119,10 @@ def probes(folder):
         image(disk, '4M')
         shutil.copyfile(ROOT / 'bin' / binary, run / 'shell')
         insert(run / 'shell', disk)
+        if binary == 'probe':
+            fixture = run / 'probe-data'
+            fixture.write_bytes(bytes((i * 37 + 11) & 255 for i in range(1536 * 1024)))
+            insert(fixture, disk)
         guest = Guest(run, disk)
         try:
             guest.wait(lambda s: expected in s, expected_exception=exception)
@@ -137,6 +142,11 @@ def probes(folder):
             print(f'PASS {binary}: CPL, ABI, swap or hardware protection', flush=True)
         finally:
             guest.close()
+        if binary == 'probe':
+            checker = Image(disk)
+            checker.check()
+            require(checker.files['/probe-data'] == fixture.read_bytes() and '/probe-copy' not in checker.files,
+                    'Ring-3 filesystem/swap round trip damaged persistent data or leaked its copy')
 
 def shell(folder):
     run = folder / 'shell'
@@ -164,6 +174,7 @@ def shell(folder):
         require(not guest.command('cp notes copy'), 'cp failed')
         require(guest.command('grep alpha copy') == 'alpha one\nalpha three', 'grep file')
         require(guest.command('cat notes | grep alpha | grep three') == 'alpha three', 'three-stage pipeline')
+        require(guest.command('cat notes|grep alpha|grep three') == 'alpha three', 'pipeline without spaces')
         require(guest.command('grep "alpha one" notes') == 'alpha one', 'quoted arguments')
         require(guest.command('ls | grep copy') == 'copy', 'ls pipeline')
         require(guest.command('cat big | grep needle-big') == 'needle-big one', 'double-indirect file pipeline')
@@ -181,6 +192,12 @@ def shell(folder):
         guest.command('cd ..', prompt='/dst/moved/nested $', next_prompt='/dst/moved $')
         guest.command('cd ..', prompt='/dst/moved $', next_prompt='/dst $')
         guest.command('cd /', prompt='/dst $', next_prompt='/ $')
+        guest.command('cd dst/moved/nested', next_prompt='/dst/moved/nested $')
+        require(not guest.command('mv /dst/moved /relocated', prompt='/dst/moved/nested $',
+                                  next_prompt='/relocated/nested $'), 'moving active CWD ancestor')
+        require(not guest.command('mv /relocated /dst/moved', prompt='/relocated/nested $',
+                                  next_prompt='/dst/moved/nested $'), 'restoring active CWD ancestor')
+        guest.command('cd /', prompt='/dst/moved/nested $', next_prompt='/ $')
         require('error:' in guest.command('mv dst dst/moved'), 'directory cycle accepted')
         require(guest.command('find needle') == '/dst/moved/nested/needle', 'find moved subtree')
         require(not guest.command('rm dst/renamed'), 'rm file')
@@ -207,18 +224,20 @@ def shell(folder):
     require(hashlib.sha256(disk.read_bytes()).hexdigest() == before, 'Read-only reboot changed filesystem')
     print('PASS shell restart without swap at 64 MiB and unchanged filesystem image', flush=True)
 
-def malformed_image(folder):
-    run = folder / 'malformed'
-    run.mkdir()
-    disk = run / 'filesystem.bin'
-    image(disk, '4M')
-    # Valid signature/file length, but an entry into protected kernel memory.
-    (run / 'shell').write_bytes(struct.pack('<4I', 0x55534F4D, 0xC0100000, 4096, 32) + bytes(16))
-    insert(run / 'shell', disk)
-    before = hashlib.sha256(disk.read_bytes()).hexdigest()
-    production_boot(ROOT / 'bin/OS2025.iso', disk, run, 'invalid-header', 'EXT2 ready', 45)
-    require(hashlib.sha256(disk.read_bytes()).hexdigest() == before, 'Invalid executable changed filesystem')
-    print('PASS invalid executable rejected before ring-3 entry; echo fallback remains usable', flush=True)
+def rejected_image_sizes(folder):
+    # Headerless machine code has no magic or entry metadata to validate.
+    # M3 rejects empty files and files above the configured 1 MiB executable limit.
+    for kind, size in (('empty-image', 0), ('oversized-image', 0x100001)):
+        run = folder / kind
+        run.mkdir()
+        disk = run / 'filesystem.bin'
+        image(disk, '4M')
+        (run / 'shell').write_bytes(bytes(size))
+        insert(run / 'shell', disk)
+        before = hashlib.sha256(disk.read_bytes()).hexdigest()
+        production_boot(ROOT / 'bin/OS2025.iso', disk, run, kind, 'EXT2 ready', 45)
+        require(hashlib.sha256(disk.read_bytes()).hexdigest() == before, 'Rejected executable changed filesystem')
+    print('PASS executable size guards; echo fallback remains usable', flush=True)
 
 
 def main():
@@ -230,7 +249,7 @@ def main():
     try:
         probes(folder)
         shell(folder)
-        malformed_image(folder)
+        rejected_image_sizes(folder)
         report['passed'] = True
     except Exception as error:
         report['error'] = str(error)

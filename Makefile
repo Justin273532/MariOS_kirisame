@@ -131,7 +131,10 @@ test-paging:
 	python3 -B tests/run_qemu_tests.py --mode paging --timeout 180
 
 .PHONY: test-user-probes test-user test-inserter
-test-user-probes: $(OUTPUT_FOLDER)/probe $(OUTPUT_FOLDER)/protect-memory $(OUTPUT_FOLDER)/protect-io
+test-user-probes: $(OUTPUT_FOLDER)/probe $(OUTPUT_FOLDER)/protect-memory $(OUTPUT_FOLDER)/protect-io $(OUTPUT_FOLDER)/flat-binary
+$(OUTPUT_FOLDER)/flat-binary: tests/user/flat-binary.s
+	@mkdir -p $(OUTPUT_FOLDER)
+	$(ASM) -f bin $< -o $@
 $(USER_DIR)/probe.o: tests/user/probe.c Makefile
 	@mkdir -p $(USER_DIR)
 	$(CC) $(USER_CFLAGS) -DPROBE_ATTACK=0 -c $< -o $@
@@ -160,3 +163,18 @@ swap:
 test-tools:
 	python3 -B tests/run_tools_tests.py
 test: test-tools
+
+.PHONY: test-repro
+test-repro:
+	python3 -B tests/run_repro_tests.py
+test: test-repro
+
+.PHONY: test-memory
+test-memory: all inserter
+	python3 -B tests/run_memory_tests.py
+test: test-memory
+
+.PHONY: test-debug
+test-debug: all inserter
+	python3 -B tests/run_debug_tests.py
+test: test-debug

@@ -62,11 +62,11 @@ def qmp(proc, command, arguments=None):
             return response
 
 
-def boot(mode, iso, image, folder, number, timeout):
+def boot(mode, iso, image, folder, number, timeout, memory=None):
     log = folder / f"boot-{number}.debug.log"
     stderr = folder / f"boot-{number}.stderr.log"
     command = [
-        "qemu-system-i386", "-accel", "tcg", "-m", "8M" if mode == "paging" else "64M", "-display", "none",
+        "qemu-system-i386", "-accel", "tcg", "-m", memory or ("8M" if mode == "paging" else "64M"), "-display", "none",
         "-serial", "none", "-monitor", "none", "-no-reboot", "-boot", "d",
         "-cdrom", str(iso), "-drive",
         f"file={image},format=raw,if=ide,index=0,media=disk",
