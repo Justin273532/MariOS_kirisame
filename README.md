@@ -78,6 +78,9 @@ The initializer **formats** an image whose signature is missing or mismatched.
 Matching signatures with incompatible geometry/metadata are refused. Do not
 experiment with disks containing data you need to preserve. The bundled
 `.kit/ch2/sample-image.bin` has an incompatible layout and is refused unchanged.
+Mount checks include the fixed configuration, bitmap/free-count consistency,
+reserved metadata blocks, and the root directory's `.`/`..` records. They do not
+replace a full filesystem checker or provide recovery after a partial disk write.
 
 The hosted inserter uses the same filesystem implementation:
 
@@ -113,11 +116,22 @@ unallocated page and a swapped-out page have distinct states. Kernel mappings
 and page tables remain resident. Swap bookkeeping is recreated at boot.
 Without a swap device, allocations are limited to available RAM.
 
-The user executable starts at `0x00400000`, with a separate 64 KiB stack and a
-small header declaring entry, file size and memory extent. File size is limited
-to 1 MiB and total user-image memory to 16 MiB. This header adapts to flat
-binary example to explicit BSS allocation and the active filesystem's buffer
-contract. Kernel and user code compile separately without a host libc.
+The user executable is a **headerless flat binary**. Its first byte is `_start`, linked at `0x00400000`; the kernel
+loads the raw file there and enters that address. `bin/shell.elf` contains debug
+symbols only and is not the file inserted into the filesystem.
+
+With no header to describe BSS, the M3 loader maps a fixed, zeroed 16 MiB user
+window, plus a separate 64 KiB stack, in 4 KiB pages. The shell's three buffers
+need about 12 MiB. The resulting budget is 4096 image pages plus 16 stack pages;
+allocation APIs take **bytes** where documented, not counts from the old M4 kit.
+The executable file itself remains limited to 1 MiB. New frames, including BSS,
+are zeroed before user entry. A raw binary does not carry a magic, entry field,
+or runtime size metadata. Kernel and user code compile separately without a
+host libc.
+
+After updating from the former 16-byte-header format, rebuild/reinsert `shell`
+with `make insert-shell DISK_IMAGE=...` while QEMU is closed. Keep the existing
+disk; it does not need to be recreated.
 
 `int 0x30` works when EAX selects a service, EBX/ECX/EDX carry arguments.
 The filesystem services support return-code pointer and also return
@@ -130,8 +144,28 @@ make debug DISK_IMAGE=bin/my-new-disk.bin SWAP_IMAGE=bin/my-new-swap.bin
 ```
 
 QEMU starts paused (`-S`) with GDB on port 1234. Kernel symbols are in `bin/kernel`;
-user symbols are in `bin/shell.elf`. The current Chapter 3 kernel uses one user
-address space; process isolation/lifecycle and scheduling belong to Chapter 4.
+user symbols are in `bin/shell.elf`. The VS Code Kernel launch configuration loads
+both kernel and shell symbols. Its Build OS
+task builds both binaries, and the Inserter configuration uses root inode 1.
+VS Code waits for the launcher's `QEMU debugger ready` message, emitted after a
+QMP handshake with the paused guest. Stopping debugging requests shutdown of
+that launcher's guest; it does not terminate other QEMU processes. The session
+control file is `bin/debug-qemu.json`. A second launch refuses an existing
+session. After an uncatchable launcher termination, remove a stale control file
+only after checking that its old debugger guest has exited.
+
+The TSS points to the full 2 MiB kernel stack. M3 can reuse
+the boot stack because entering user mode permanently leaves the boot call chain.
+Syscalls and page faults therefore retain that stack capacity.
+
+The current Chapter 3 kernel owns one user address space. The current-directory
+helper reads active CR3, while mapping/cleanup reject foreign directories to
+avoid mixing the global M3 page/swap state. Before implementing M4, directory
+creation/switch/destruction and page/swap ownership must become per process;
+the old kit's eight-frame process limit must also be adapted to 4 KiB pages and
+the actual image/stack size. Service 10 is kept available for the
+`exit` example; M3 returns -1 for that unimplemented service. Move and memory
+statistics use services 11 and 12. No scheduler or process lifecycle is added.
 
 ## Verification
 
@@ -145,13 +179,22 @@ make test-paging   # 8 MiB RAM: 4 KiB mappings, swap, exact bytes and reclamatio
 make test-inserter # Hosted file/directory insertion, replacement, refused writes
 make test-user     # Production ring 3, protection, shell commands/pipelines/reboot
 make test-tools    # Image creation and clean preservation in disposable output
+make test-repro    # Standalone inserter/tools targets from fresh source-only copies
+make test-memory   # Compile-time 8/9 MiB caps, RAM 8/16 MiB, swap/fallback
+make test-debug    # Debugger readiness/cleanup; another QEMU stays usable
 make test          # All suites above
 ```
 
 Every disk test creates disposable images under `bin/tests/`. Runners retain
 commands, logs, QMP evidence and results. Source manifests hash the exact local
-files without invoking Git, so uncommitted/untracked code is represented too.
+files without invoking Git, so all local source changes are represented too.
+Only source/build files are required; local instruction documents are not read.
 A retained report only proves the source manifest and binaries used in that run.
 Host tests enable ASan and UBSan; LeakSanitizer is disabled for the ptrace-based
 environment. `make clean` preserves disk images and test evidence.
-See [tests/README.md](tests/README.md) for layout and coverage.
+Tests are organized under `tests/kernel/`, `tests/host/` and `tests/user/`.
+The user suite also boots an independently assembled headerless program, checks
+zero BSS and swap under 8 MiB RAM, and tests empty/oversized executable rejection.
+The standalone reproducibility suite starts with no `bin` directory.
+The memory suite also checks a non-multiple-of-four memory cap, and the user
+probe reads/writes/verifies/deletes 1.5 MiB through real syscalls under swap.
