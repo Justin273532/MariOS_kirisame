@@ -112,8 +112,8 @@ struct InterruptStack {
 
 /**
  * InterruptFrame, entirety of general CPU states exactly before interrupt.
- * When used for interrupt handler, cpu.stack is kernel state before C function called,
- * not user stack when it get called. Check InterruptStack and interprivilege interrupt for more detail.
+ * On an inter-privilege interrupt, cpu.stack.esp is the interrupted user ESP;
+ * otherwise it is the ESP saved by PUSHAD. Check InterruptStack for details.
  * 
  * @param cpu        CPU state
  * @param int_number Interrupt vector value

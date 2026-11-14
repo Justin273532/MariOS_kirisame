@@ -10,9 +10,14 @@ _user_header:
 section .text.start
 global _start
 extern main
+SYS_EXIT equ 15
 _start:
     cld
     call main
+    mov eax, SYS_EXIT
+    int 0x30
+    cli
 .hang:
+    hlt
     jmp .hang
 section .note.GNU-stack noalloc noexec nowrite progbits

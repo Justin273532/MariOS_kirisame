@@ -8,14 +8,22 @@
 enum SyscallService {
     SYS_READ, SYS_READ_DIRECTORY, SYS_WRITE, SYS_DELETE, SYS_GETCHAR,
     SYS_PUTCHAR, SYS_PUTS, SYS_KEYBOARD_ACTIVATE, SYS_LIST, SYS_LOOKUP,
-    SYS_MOVE, SYS_MEMORY_STATS
+    SYS_MOVE, SYS_MEMORY_STATS, SYS_EXEC, SYS_PS, SYS_KILL, SYS_EXIT,
+    SYS_CLOCK_GET_TIME, SYS_PUTCHAR_AT
 };
 #define USER_IMAGE_MAGIC 0x55534F4Du
 #define USER_IMAGE_BASE 0x00400000u
 #define USER_IMAGE_LIMIT 0x01000000u
 #define USER_STACK_TOP 0xBFFFF000u
 #define USER_STACK_PAGES 16u
+#define PROCESS_INFO_NAME_LENGTH 32u
 struct UserImageHeader { uint32_t magic, entry, memory_size, file_size; };
+struct ProcessInfo {
+    uint32_t pid;
+    uint32_t state;
+    char name[PROCESS_INFO_NAME_LENGTH];
+};
+struct UserClockTime { uint8_t hour, minute, second; };
 #ifndef USER_PROGRAM
 uint32_t syscall_dispatch(uint32_t service, uint32_t ebx, uint32_t ecx, uint32_t edx);
 bool user_launch_shell(void);

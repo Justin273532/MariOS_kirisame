@@ -8,6 +8,7 @@
 #include "header/driver/framebuffer.h"
 #include "header/driver/keyboard.h"
 #include "header/filesystem/ext2.h"
+#include "header/scheduler/scheduler.h"
 #if KERNEL_TEST_MODE > 0
 extern void kernel_test_run(void);
 #endif
@@ -35,7 +36,10 @@ void kernel_setup(uint32_t multiboot_info) {
     kernel_test_run();
 #else
     initialize_filesystem_ext2();
-    if (filesystem_ext2_is_ready()) (void)user_launch_shell();
+    if (filesystem_ext2_is_ready()) {
+        scheduler_init();
+        (void)user_launch_shell();
+    }
 #endif
     while (true) {
         struct KeyboardEvent event;

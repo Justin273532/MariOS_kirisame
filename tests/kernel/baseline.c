@@ -1,4 +1,5 @@
 #include "test_support.h"
+#include "header/scheduler/scheduler.h"
 void kernel_test_run(void) {
     struct GDTR actual_gdt;
     struct IDTR actual_idt;
@@ -51,6 +52,12 @@ void kernel_test_run(void) {
     __asm__ volatile("pushfl; popl %0" : "=r"(flags));
     require(interrupt_test_count == before + 1, "FAIL software interrupt dispatch");
     require((flags & 0x200) != 0, "FAIL interrupt return IF");
+    scheduler_init();
+    uint32_t timer_interrupts = scheduler_get_timer_interrupt_count();
+    while (scheduler_get_timer_interrupt_count() == timer_interrupts)
+        __asm__ volatile("hlt");
+    require(scheduler_get_timer_interrupt_count() > timer_interrupts,
+            "FAIL PIT timer interrupt");
     log_line("PASS GDT/segments/IDT/software-interrupt/IRET");
     volatile uint16_t *video = (volatile uint16_t *)FRAMEBUFFER_MEMORY_OFFSET;
     framebuffer_clear();

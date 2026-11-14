@@ -4,6 +4,7 @@
 #include "header/user/syscall.h"
 #include "header/cpu/portio.h"
 #include "header/driver/keyboard.h"
+#include "header/scheduler/scheduler.h"
 
 _Static_assert(sizeof(struct CPURegister) == 48, "ISR register frame size");
 _Static_assert(sizeof(struct InterruptFrame) == 68, "ISR frame copied by assembly");
@@ -64,7 +65,20 @@ void activate_keyboard_interrupt(void) {
 }
 
 uint32_t main_interrupt_handler(struct InterruptFrame frame) {
-    if (frame.int_number == PIC1_OFFSET + IRQ_KEYBOARD) {
+    if (frame.int_number == PIC1_OFFSET + IRQ_TIMER) {
+        scheduler_handle_timer_interrupt();
+        pic_ack(IRQ_TIMER);
+        struct ProcessControlBlock *current = process_get_current_running_pcb_pointer();
+        if (current && (frame.int_stack.cs & 3) == 3) {
+            struct Context context = current->context;
+            context.cpu = frame.cpu;
+            context.eip = frame.int_stack.eip;
+            context.eflags = frame.int_stack.eflags;
+            context.cs = frame.int_stack.cs;
+            scheduler_save_context_to_current_running_pcb(context);
+            scheduler_switch_to_next_process();
+        }
+    } else if (frame.int_number == PIC1_OFFSET + IRQ_KEYBOARD) {
         keyboard_isr();
     } else if (frame.int_number >= PIC1_OFFSET &&
                frame.int_number < PIC2_OFFSET + 8) {

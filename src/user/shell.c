@@ -21,6 +21,33 @@ static void append(struct Output *out, const void *bytes, uint32_t size) {
     out->size += size;
 }
 static void append_text(struct Output *out, const char *s) { append(out, s, length(s)); }
+static void append_u32(struct Output *out, uint32_t value) {
+    char buffer[16];
+    uint32_t used = 0;
+    do {
+        buffer[used++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0 && used < sizeof(buffer));
+    if (!used) buffer[used++] = '0';
+    for (uint32_t i = 0; i < used / 2; ++i) {
+        char temp = buffer[i];
+        buffer[i] = buffer[used - 1 - i];
+        buffer[used - 1 - i] = temp;
+    }
+    append(out, buffer, used);
+}
+static bool parse_u32(const char *text, uint32_t *value) {
+    uint32_t result = 0;
+    if (!text[0]) return false;
+    for (uint32_t i = 0; text[i]; ++i) {
+        char ch = text[i];
+        if (ch < '0' || ch > '9') return false;
+        uint32_t digit = (uint32_t)(ch - '0');
+        result = result * 10u + digit;
+    }
+    *value = result;
+    return true;
+}
 static int error(struct Output *out, const char *message) {
     out->size = 0;
     append_text(out, "error: "); append_text(out, message); append_text(out, "\n");
@@ -144,7 +171,42 @@ static int find(const char *name, struct Output *out) {
 static int command(uint32_t argc, char **argv, const char *input, uint32_t input_size,
                     bool piped, struct Output *out) {
     if (!argc) return error(out, "empty pipeline command");
-    if (equal(argv[0], "cd")) {
+    if (equal(argv[0], "ps")) {
+        if (argc != 1) return error(out, "usage: ps");
+        struct ProcessInfo list[16];
+        int count = user_syscall(SYS_PS, (uintptr_t)list, 16, 0);
+        if (count < 0) return error(out, "cannot list processes");
+        append_text(out, "PID STATE NAME\n");
+        for (int i = 0; i < count; ++i) {
+            const char *state = list[i].state == 0 ? "ready" :
+                (list[i].state == 1 ? "running" : "blocked");
+            append_u32(out, list[i].pid);
+            append_text(out, " ");
+            append_text(out, state);
+            append_text(out, " ");
+            append_text(out, list[i].name);
+            append_text(out, "\n");
+        }
+    } else if (equal(argv[0], "kill")) {
+        if (argc != 2) return error(out, "usage: kill pid");
+        uint32_t pid;
+        if (!parse_u32(argv[1], &pid) || user_syscall(SYS_KILL, pid, 0, 0) != 0)
+            return error(out, "process not found");
+    } else if (equal(argv[0], "exec")) {
+        if (argc != 2) return error(out, "usage: exec program");
+        uint32_t parent;
+        char name[256];
+        struct EXT2DriverRequest req = {.name = name, .name_len = 0, .parent_inode = 1};
+        if (parent_path(argv[1], &parent, name) != 0) return error(out, "invalid program path");
+        req.parent_inode = parent;
+        req.name = name;
+        req.name_len = length(name);
+        int pid = user_syscall(SYS_EXEC, (uintptr_t)&req, 0, 0);
+        if (pid < 0) return error(out, "cannot exec program");
+        append_text(out, "PID=");
+        append_u32(out, (uint32_t)pid);
+        append_text(out, "\n");
+    } else if (equal(argv[0], "cd")) {
         if (argc != 2 || piped) return error(out, "usage: cd directory");
         struct EXT2DirectoryItem item;
         if (resolve(argv[1], &item) != 0 || item.file_type != EXT2_FT_DIR) return error(out, "directory not found");

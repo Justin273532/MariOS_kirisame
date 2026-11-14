@@ -32,6 +32,15 @@ call_generic_handler:
     mov esi, ebp
     mov ecx, 17
     rep movsd
+    ; PUSHAD saves the kernel ESP on a privilege transition. Expose the
+    ; interrupted user ESP in CPURegister.stack.esp instead.
+    mov eax, [ebp+60]
+    and eax, 3
+    cmp eax, 3
+    jne .interrupt_stack_ready
+    mov eax, [ebp+68]
+    mov [edi-56], eax
+.interrupt_stack_ready:
     call main_interrupt_handler
     ; Return EAX explicitly; the C argument remains a by-value 68-byte copy.
     mov [ebp+28], eax
