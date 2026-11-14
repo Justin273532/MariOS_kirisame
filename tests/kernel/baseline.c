@@ -15,6 +15,20 @@ void kernel_test_run(void) {
             "FAIL actual GDTR");
     require(actual_idt.size == _idt_idtr.size && actual_idt.address == _idt_idtr.address,
             "FAIL actual IDTR");
+    const uint8_t *idt_bytes = (const uint8_t *)actual_idt.address;
+    for (uint32_t vector = 0; vector < 256; ++vector) {
+        const uint8_t *gate = idt_bytes + vector * 8;
+        if (vector < 64) {
+            uint32_t address = gate[0] | ((uint32_t)gate[1] << 8) |
+                ((uint32_t)gate[6] << 16) | ((uint32_t)gate[7] << 24);
+            require(address == (uintptr_t)isr_stub_table[vector] && gate[2] == 8 && gate[3] == 0 &&
+                    gate[4] == 0 && gate[5] == (vector == 0x30 ? 0xEE : 0x8E),
+                    "FAIL IDT handler/selector/interrupt gate/DPL encoding");
+        } else {
+            for (uint32_t byte = 0; byte < 8; ++byte)
+                require(gate[byte] == 0, "FAIL unused IDT entry present");
+        }
+    }
     const uint8_t expected_gdt[5][8] = {
         {0, 0, 0, 0, 0, 0, 0, 0},
         {0xFF, 0xFF, 0, 0, 0, 0x9A, 0xCF, 0},
@@ -45,12 +59,17 @@ void kernel_test_run(void) {
     require(_interrupt_tss_entry.ss0 == 0x10 && _interrupt_tss_entry.esp0 &&
             !(_interrupt_tss_entry.esp0 & 15) && _interrupt_tss_entry.iomap_base == sizeof(struct TSSEntry),
             "FAIL safe kernel stack and denied user I/O map");
+    require(_interrupt_tss_entry.esp0 == (uintptr_t)kernel_stack_top,
+            "FAIL syscalls do not use the full 2 MiB kernel stack");
     uint32_t before = interrupt_test_count;
     uint32_t flags;
     __asm__ volatile("int $0x30" : : : "memory");
     __asm__ volatile("pushfl; popl %0" : "=r"(flags));
     require(interrupt_test_count == before + 1, "FAIL software interrupt dispatch");
     require((flags & 0x200) != 0, "FAIL interrupt return IF");
+    __asm__ volatile("std; int $0x30; pushfl; popl %0; cld" : "=r"(flags) : : "memory", "cc");
+    require((flags & 0x600) == 0x600 && interrupt_test_count == before + 2,
+            "FAIL ISR clears DF for C and restores interrupted DF/IF with IRET");
     log_line("PASS GDT/segments/IDT/software-interrupt/IRET");
     volatile uint16_t *video = (volatile uint16_t *)FRAMEBUFFER_MEMORY_OFFSET;
     framebuffer_clear();

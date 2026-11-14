@@ -47,15 +47,17 @@ void pic_remap(void) {
 _Static_assert(sizeof(struct TSSEntry) == 104, "32-bit TSS size");
 _Static_assert(offsetof(struct TSSEntry, iomap_base) == 102, "TSS I/O map offset");
 
-static uint8_t privilege_stack[16384] __attribute__((aligned(16)));
+extern uint8_t kernel_stack_top[];
 struct TSSEntry _interrupt_tss_entry = {
     .ss0  = GDT_KERNEL_DATA_SEGMENT_SELECTOR,
     .iomap_base = sizeof(struct TSSEntry),
 };
 
 void set_tss_kernel_current_stack(void) {
-    /* A dedicated ring-0 stack does not depend on GCC retaining EBP at -O2. */
-    _interrupt_tss_entry.esp0 = (uintptr_t)(privilege_stack + sizeof(privilege_stack));
+    /* M3 never returns to the boot call chain after entering user mode. Reuse
+     * its full 2 MiB stack, including for filesystem syscalls, rather
+     * than giving ring 3 -> ring 0 a smaller stack. No GCC EBP assumption. */
+    _interrupt_tss_entry.esp0 = (uintptr_t)kernel_stack_top;
 }
 
 
