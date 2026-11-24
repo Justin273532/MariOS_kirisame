@@ -18,6 +18,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def main():
+    (ROOT / 'bin/tests').mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='tools-', dir=ROOT / 'bin/tests'))
     report = {'passed': False, 'sources': source_manifest()}
     try:

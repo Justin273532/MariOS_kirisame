@@ -19,6 +19,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def main():
+    (ROOT / 'bin/tests').mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='inserter-', dir=ROOT / 'bin/tests'))
     disk = run / 'filesystem.bin'
     disk.write_bytes(bytes(4 * 1024 * 1024))

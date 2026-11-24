@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 def source_manifest():
-    paths = [ROOT / 'Makefile', ROOT / 'README.md', ROOT / 'AGENTS.md']
+    paths = [p for p in (ROOT / 'Makefile', ROOT / 'README.md') if p.is_file()]
     for folder in ('src', 'tests', 'tools'):
         paths.extend(p for p in (ROOT / folder).rglob('*')
                      if p.is_file() and '__pycache__' not in p.parts)

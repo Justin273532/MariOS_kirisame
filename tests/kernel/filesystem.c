@@ -1,7 +1,4 @@
 #include "test_support.h"
-#include "header/process/process.h"
-#include "header/scheduler/scheduler.h"
-#include "header/user/syscall.h"
 #define MAX_FILE_BYTES 71681u
 static uint8_t file_data[MAX_FILE_BYTES];
 static uint8_t file_readback[MAX_FILE_BYTES + 2];
@@ -103,101 +100,6 @@ static uint32_t lookup_inode(uint32_t parent, const char *name) {
         }
     }
     return 0;
-}
-
-static void test_process_creation(void) {
-    uint32_t image[5] = {
-        USER_IMAGE_MAGIC,
-        USER_IMAGE_BASE + sizeof(struct UserImageHeader),
-        sizeof(image),
-        sizeof(image),
-        0xF4
-    };
-    struct EXT2DriverRequest executable = request("procapp", 1, image, sizeof(image));
-    executable.is_directory = false;
-    require(write(&executable) == 0, "FAIL process executable creation");
-    struct EXT2DriverRequest load = request("procapp", 1, NULL, 0);
-    uint32_t free_frames = page_manager_state.free_page_frame_count;
-    struct PagingStatistics statistics = paging_statistics();
-    require(process_get_current_running_pcb_pointer() == NULL, "FAIL unexpected running process");
-    for (uint32_t i = 0; i < PROCESS_COUNT_MAX; ++i)
-        require(process_create_user_process(load) == PROCESS_CREATE_SUCCESS,
-                "FAIL process creation");
-    struct ProcessControlBlock *blocked = process_get_process_slot(1);
-    require(blocked != NULL, "FAIL scheduler process lookup");
-    blocked->metadata.state = PROCESS_STATE_BLOCKED;
-    struct ProcessControlBlock *next = scheduler_select_next_process();
-    require(next != NULL && next->metadata.pid == 1,
-            "FAIL round-robin first process");
-    next = scheduler_select_next_process();
-    require(next != NULL && next->metadata.pid == 3,
-            "FAIL round-robin skips blocked process");
-    require(process_set_current_running_pcb_pointer(process_get_process_slot(0)),
-            "FAIL scheduler running-process setup");
-    next = scheduler_select_next_process();
-    require(next != NULL && next->metadata.pid == 3,
-            "FAIL round-robin starts after running process");
-    require(process_set_current_running_pcb_pointer(NULL),
-            "FAIL scheduler running-process cleanup");
-    blocked->metadata.state = PROCESS_STATE_READY;
-    for (uint32_t pid = 4; pid <= PROCESS_COUNT_MAX; ++pid) {
-        next = scheduler_select_next_process();
-        require(next != NULL && next->metadata.pid == pid,
-                "FAIL round-robin process order");
-    }
-    next = scheduler_select_next_process();
-    require(next != NULL && next->metadata.pid == 1,
-            "FAIL round-robin wraps to first process");
-    require(process_create_user_process(load) == PROCESS_CREATE_FAIL_MAX_PROCESS_EXCEEDED,
-            "FAIL process count limit");
-    for (uint32_t pid = 1; pid <= PROCESS_COUNT_MAX; ++pid)
-        require(process_destroy(pid), "FAIL process destruction");
-    require(!process_destroy(1) && page_manager_state.free_page_frame_count == free_frames &&
-            paging_statistics().resident_pages == statistics.resident_pages,
-            "FAIL process resources not reclaimed");
-
-    uint32_t large_image[5] = {
-        USER_IMAGE_MAGIC,
-        USER_IMAGE_BASE + sizeof(struct UserImageHeader),
-        0x00C081A0u,
-        sizeof(large_image),
-        0xF4
-    };
-    executable.name = "largeapp";
-    executable.name_len = 8;
-    executable.buf = large_image;
-    executable.buffer_size = sizeof(large_image);
-    require(write(&executable) == 0, "FAIL large process executable creation");
-    load.name = "largeapp";
-    load.name_len = 8;
-    require(process_create_user_process(load) == PROCESS_CREATE_SUCCESS &&
-            process_destroy(PROCESS_COUNT_MAX + 1),
-            "FAIL large process address-space allocation");
-    require(page_manager_state.free_page_frame_count == free_frames,
-            "FAIL large process memory reclamation");
-    executable = request("largeapp", 1, NULL, 0);
-    executable.is_directory = false;
-    require(delete(executable) == 0, "FAIL large process executable cleanup");
-
-    uint32_t invalid_image[5] = {0, USER_IMAGE_BASE + sizeof(struct UserImageHeader),
-                                 sizeof(invalid_image), sizeof(invalid_image), 0xF4};
-    executable.name = "badapp";
-    executable.name_len = 6;
-    executable.buf = invalid_image;
-    executable.buffer_size = sizeof(invalid_image);
-    require(write(&executable) == 0, "FAIL invalid process executable creation");
-    load.name = "badapp";
-    load.name_len = 6;
-    require(process_create_user_process(load) == PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT &&
-            page_manager_state.free_page_frame_count == free_frames,
-            "FAIL process creation rollback");
-    executable = request("procapp", 1, NULL, 0);
-    executable.is_directory = false;
-    require(delete(executable) == 0, "FAIL process executable cleanup");
-    executable = request("badapp", 1, NULL, 0);
-    executable.is_directory = false;
-    require(delete(executable) == 0, "FAIL invalid executable cleanup");
-    log_line("PASS process creation isolation, limits, rollback and resource cleanup");
 }
 
 static void check_directory(uint32_t number, uint32_t parent) {
@@ -387,7 +289,6 @@ void kernel_test_run(void) {
                 "FAIL repeated cycle allocation leak");
     }
     log_line("PASS 24 create/read/delete cycles with unchanged allocation counts");
-    test_process_creation();
     create_file("persist", 1, 37, 29);
     verify_saved_files();
     initialize_filesystem_ext2();

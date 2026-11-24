@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 from evidence import source_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {"disk": 1, "filesystem": 2, "baseline": 3, "paging": 4}
+MODES = {"disk": 1, "filesystem": 2, "baseline": 3, "paging": 4, "process": 5}
 KEYBOARD_CASES = [
     ["a"], ["shift", "a"], ["shift_r", "1"], ["caps_lock", "a"],
     ["shift", "a"], ["caps_lock", "a"], ["ctrl", "c"], ["ctrl_r", "spc"],
@@ -165,7 +165,7 @@ def main():
     report = {"mode": args.mode, "artifact_directory": str(folder), "passed": False, "sources": source_manifest()}
     try:
         first = boot(args.mode, iso, image, folder, 1, args.timeout)
-        if args.mode not in ("baseline", "paging"):
+        if args.mode not in ("baseline", "paging", "process"):
             expected = "PASS DISK FIRST BOOT" if args.mode == "disk" else "PASS FILESYSTEM FIRST BOOT"
             if expected not in first:
                 raise RuntimeError("First boot did not take expected fresh-image path")

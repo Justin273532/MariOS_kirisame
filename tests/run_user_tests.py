@@ -18,6 +18,8 @@ from run_boot_test import production_boot
 KEYS = {' ': ('spc',), '/': ('slash',), '.': ('dot',), '-': ('minus',),
         '_': ('shift', 'minus'), '|': ('shift', 'backslash'),
         '"': ('shift', 'apostrophe'), "'": ('apostrophe',)}
+PROMPT_PREFIX = 'DaffaMT@MariOS:'
+DEFAULT_PROMPT = PROMPT_PREFIX + '/$'
 
 def image(path, size):
     subprocess.run(['qemu-img', 'create', '-f', 'raw', str(path), size], cwd=ROOT, check=True, capture_output=True)
@@ -26,7 +28,7 @@ def insert(source, disk):
     subprocess.run([str(ROOT / 'bin/inserter'), str(source), '1', str(disk)], cwd=ROOT, check=True, capture_output=True)
 
 class Guest:
-    def __init__(self, folder, disk, memory='8M', swap_enabled=True):
+    def __init__(self, folder, disk, memory='8M', swap_enabled=True, wad_path=None):
         self.folder = folder
         self.log = folder / 'debug.log'
         swap = folder / 'swap.bin'
@@ -40,6 +42,8 @@ class Guest:
                    '-debugcon', f'file:{self.log}', '-global', 'isa-debugcon.iobase=0xe9', '-qmp', 'stdio']
         if swap_enabled:
             command += ['-drive', f'file={swap},format=raw,if=ide,index=1,media=disk']
+        if wad_path is not None:
+            command += ['-drive', f'file={wad_path},format=raw,if=ide,index=3,media=disk']
         (folder / 'command.json').write_text(json.dumps(command, indent=2) + '\n')
         self.proc = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.errors, bufsize=0)
@@ -47,12 +51,15 @@ class Guest:
         if 'QMP' not in wait_qmp_line(self.proc):
             raise RuntimeError('Missing QMP greeting')
         qmp(self.proc, 'qmp_capabilities')
-    def screen(self):
+    def screen_cells(self):
         result = qmp(self.proc, 'human-monitor-command', {'command-line': 'xp /2000hx 0xb8000'})
         cells = []
         for line in result['return'].splitlines():
             if ':' in line:
                 cells.extend(int(n, 16) for n in re.findall(r'0x[0-9a-fA-F]+', line.split(':', 1)[1]))
+        return cells
+    def screen(self):
+        cells = self.screen_cells()
         return '\n'.join(''.join(chr(c & 255) if c & 255 else ' ' for c in cells[i:i+80]).rstrip()
                          for i in range(0, 2000, 80)).rstrip()
     def wait(self, predicate, timeout=120, expected_exception=None):
@@ -70,7 +77,7 @@ class Guest:
                 raise RuntimeError(f'Guest exception: {diagnostic}; screen={last!r}')
             time.sleep(0.03)
         raise RuntimeError(f'Guest timeout; screen={last!r}')
-    def command(self, command, prompt='/ $', next_prompt=None):
+    def command(self, command, prompt=DEFAULT_PROMPT, next_prompt=None):
         before = self.screen()
         for ch in command:
             if ch in KEYS:
@@ -154,12 +161,19 @@ def shell(folder):
         insert(run / fixture, disk)
     guest = Guest(run, disk)
     try:
-        guest.wait(lambda s: s.endswith('/ $'))
+        guest.wait(lambda s: s.endswith(DEFAULT_PROMPT))
+        # Verify WSL/Ubuntu-style prompt VGA colors: green user@host (0x0A), white ':' (0x0F), blue dir (0x09), white '$' (0x0F)
+        row0 = guest.screen_cells()[:len(DEFAULT_PROMPT)]
+        user_host_len = len('DaffaMT@MariOS')
+        require(all((c >> 8) == 0x0A for c in row0[:user_host_len]), 'Prompt user@host not light green (0x0A)')
+        require((row0[user_host_len] >> 8) == 0x0F, 'Prompt colon not white (0x0F)')
+        require((row0[user_host_len + 1] >> 8) == 0x09, 'Prompt directory not light blue (0x09)')
+        require((row0[user_host_len + 2] >> 8) == 0x0F, 'Prompt dollar not white (0x0F)')
         listing = guest.command('ls')
         require(all(name in listing.splitlines() for name in ('shell', 'notes', 'empty', 'srcdir/')), 'Root listing')
         require(not guest.command('mkdir work'), 'mkdir output')
-        guest.command('cd work', next_prompt='/work $')
-        guest.command('cd ..', prompt='/work $', next_prompt='/ $')
+        guest.command('cd work', next_prompt=PROMPT_PREFIX + '/work$')
+        guest.command('cd ..', prompt=PROMPT_PREFIX + '/work$', next_prompt=DEFAULT_PROMPT)
         require(guest.command('cat notes') == 'alpha one\nbeta two\nalpha three', 'cat bytes/LF')
         require(not guest.command('cp notes copy'), 'cp failed')
         require(guest.command('grep alpha copy') == 'alpha one\nalpha three', 'grep file')
@@ -172,15 +186,15 @@ def shell(folder):
         guest.command('mkdir dst')
         require(not guest.command('mv copy dst/renamed'), 'move file')
         require(guest.command('cat dst/renamed') == 'alpha one\nbeta two\nalpha three', 'moved file contents')
-        guest.command('cd srcdir/nested', next_prompt='/srcdir/nested $')
-        require(guest.command('find renamed', prompt='/srcdir/nested $') == '/dst/renamed', 'find must start at root')
-        guest.command('cd /', prompt='/srcdir/nested $', next_prompt='/ $')
+        guest.command('cd srcdir/nested', next_prompt=PROMPT_PREFIX + '/srcdir/nested$')
+        require(guest.command('find renamed', prompt=PROMPT_PREFIX + '/srcdir/nested$') == '/dst/renamed', 'find must start at root')
+        guest.command('cd /', prompt=PROMPT_PREFIX + '/srcdir/nested$', next_prompt=DEFAULT_PROMPT)
         require(not guest.command('mv srcdir moved'), 'directory rename')
         require(not guest.command('mv moved dst'), 'directory move')
-        guest.command('cd dst/moved/nested', next_prompt='/dst/moved/nested $')
-        guest.command('cd ..', prompt='/dst/moved/nested $', next_prompt='/dst/moved $')
-        guest.command('cd ..', prompt='/dst/moved $', next_prompt='/dst $')
-        guest.command('cd /', prompt='/dst $', next_prompt='/ $')
+        guest.command('cd dst/moved/nested', next_prompt=PROMPT_PREFIX + '/dst/moved/nested$')
+        guest.command('cd ..', prompt=PROMPT_PREFIX + '/dst/moved/nested$', next_prompt=PROMPT_PREFIX + '/dst/moved$')
+        guest.command('cd ..', prompt=PROMPT_PREFIX + '/dst/moved$', next_prompt=PROMPT_PREFIX + '/dst$')
+        guest.command('cd /', prompt=PROMPT_PREFIX + '/dst$', next_prompt=DEFAULT_PROMPT)
         require('error:' in guest.command('mv dst dst/moved'), 'directory cycle accepted')
         require(guest.command('find needle') == '/dst/moved/nested/needle', 'find moved subtree')
         require(not guest.command('rm dst/renamed'), 'rm file')
@@ -199,7 +213,7 @@ def shell(folder):
     reboot.mkdir()
     guest = Guest(reboot, disk, memory='64M', swap_enabled=False)
     try:
-        guest.wait(lambda s: s.endswith('/ $'))
+        guest.wait(lambda s: s.endswith(DEFAULT_PROMPT))
         require(guest.command('find needle') == '/dst/moved/nested/needle', 'persisted directory tree')
         require(not guest.command('cat emptycopy'), 'persisted empty file')
     finally:
