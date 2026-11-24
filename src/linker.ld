@@ -11,6 +11,7 @@ SECTIONS
     .rodata ALIGN(0x1000) : AT(ADDR(.rodata) - KERNEL_BASE) { *(.rodata*) }
     .data ALIGN(0x1000) : AT(ADDR(.data) - KERNEL_BASE) { *(.data*) }
     .bss ALIGN(0x1000) : AT(ADDR(.bss) - KERNEL_BASE) { *(COMMON) *(.bss*) }
+    _linker_kernel_stack_top = kernel_stack_top;
     _linker_kernel_virtual_addr_end = .;
     _linker_kernel_physical_addr_end = . - KERNEL_BASE;
     ASSERT(_linker_kernel_physical_addr_end <= 0x400000, "bootstrap kernel exceeds 4 MiB mapping")

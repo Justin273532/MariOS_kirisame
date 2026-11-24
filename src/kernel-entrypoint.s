@@ -1,6 +1,7 @@
 bits 32
-global loader       ; the entry symbol for ELF
-global load_gdt     ; load GDT table
+global loader           ; the entry symbol for ELF
+global load_gdt         ; load GDT table
+global set_tss_register ; load TSS selector into TR
 extern kernel_setup ; kernel
 extern _paging_kernel_page_directory
 extern _paging_kernel_page_table
@@ -94,6 +95,11 @@ flush_cs:
     mov es, ax
     mov fs, ax
     mov gs, ax
+    ret
+
+set_tss_register:
+    mov ax, 0x28 | 0
+    ltr ax
     ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

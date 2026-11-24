@@ -2,47 +2,77 @@
 #include "header/cpu/portio.h"
 #include <stdbool.h>
 
-#define CMOS_INDEX 0x70u
-#define CMOS_DATA 0x71u
-#define CMOS_SECONDS 0x00u
-#define CMOS_MINUTES 0x02u
-#define CMOS_HOURS 0x04u
-#define CMOS_STATUS_A 0x0Au
-#define CMOS_STATUS_B 0x0Bu
+static uint8_t cmos_read_register(uint8_t reg) {
+    out(CMOS_ADDRESS_PORT, reg & 0x7Fu);
+    return in(CMOS_DATA_PORT);
+}
 
-static uint8_t cmos_read(uint8_t reg) {
-    out(CMOS_INDEX, reg);
-    return in(CMOS_DATA);
+static bool cmos_update_in_progress(void) {
+    return (cmos_read_register(CMOS_REG_STATUS_A) & 0x80u) != 0;
 }
 
 static uint8_t bcd_to_binary(uint8_t value) {
-    return (value & 0x0Fu) + (value >> 4) * 10u;
+    return (uint8_t)(((value >> 4) * 10u) + (value & 0x0Fu));
 }
 
-void cmos_read_clock(struct CMOSClockTime *time) {
-    uint8_t seconds, minutes, hours, status_b;
-    do {
-        while (cmos_read(CMOS_STATUS_A) & 0x80u) {}
-        seconds = cmos_read(CMOS_SECONDS);
-        minutes = cmos_read(CMOS_MINUTES);
-        hours = cmos_read(CMOS_HOURS);
-        status_b = cmos_read(CMOS_STATUS_B);
-    } while (seconds != cmos_read(CMOS_SECONDS));
+void cmos_read_time(struct CMOSTime *time) {
+    if (!time) return;
 
-    bool binary = (status_b & 0x04u) != 0;
-    bool hour_24 = (status_b & 0x02u) != 0;
-    bool pm = (hours & 0x80u) != 0;
-    hours &= 0x7Fu;
-    if (!binary) {
-        seconds = bcd_to_binary(seconds);
-        minutes = bcd_to_binary(minutes);
-        hours = bcd_to_binary(hours);
+    uint8_t sec, min, hour, day, month, year;
+    uint8_t last_sec, last_min, last_hour, last_day, last_month, last_year;
+
+    while (cmos_update_in_progress()) {}
+    sec   = cmos_read_register(CMOS_REG_SECONDS);
+    min   = cmos_read_register(CMOS_REG_MINUTES);
+    hour  = cmos_read_register(CMOS_REG_HOURS);
+    day   = cmos_read_register(CMOS_REG_DAY);
+    month = cmos_read_register(CMOS_REG_MONTH);
+    year  = cmos_read_register(CMOS_REG_YEAR);
+
+    /* Repeat until two consecutive reads match to avoid RTC rollover tearing. */
+    do {
+        last_sec   = sec;
+        last_min   = min;
+        last_hour  = hour;
+        last_day   = day;
+        last_month = month;
+        last_year  = year;
+
+        while (cmos_update_in_progress()) {}
+        sec   = cmos_read_register(CMOS_REG_SECONDS);
+        min   = cmos_read_register(CMOS_REG_MINUTES);
+        hour  = cmos_read_register(CMOS_REG_HOURS);
+        day   = cmos_read_register(CMOS_REG_DAY);
+        month = cmos_read_register(CMOS_REG_MONTH);
+        year  = cmos_read_register(CMOS_REG_YEAR);
+    } while (sec != last_sec || min != last_min || hour != last_hour ||
+             day != last_day || month != last_month || year != last_year);
+
+    uint8_t status_b = cmos_read_register(CMOS_REG_STATUS_B);
+    bool is_pm = (hour & 0x80u) != 0;
+    hour &= 0x7Fu;
+
+    if (!(status_b & 0x04u)) {
+        sec   = bcd_to_binary(sec);
+        min   = bcd_to_binary(min);
+        hour  = bcd_to_binary(hour);
+        day   = bcd_to_binary(day);
+        month = bcd_to_binary(month);
+        year  = bcd_to_binary(year);
     }
-    if (!hour_24) {
-        hours %= 12u;
-        if (pm) hours += 12u;
+
+    if (!(status_b & 0x02u)) {
+        if (is_pm) {
+            hour = (uint8_t)((hour % 12u) + 12u);
+        } else if (hour == 12u) {
+            hour = 0u;
+        }
     }
-    time->hour = hours;
-    time->minute = minutes;
-    time->second = seconds;
+
+    time->second = sec;
+    time->minute = min;
+    time->hour   = hour;
+    time->day    = day;
+    time->month  = month;
+    time->year   = (uint16_t)(2000u + year);
 }
