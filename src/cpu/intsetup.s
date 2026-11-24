@@ -15,6 +15,15 @@ call_generic_handler:
     and dword [esp], 0xFFFF
     pushad
 
+    ; Chapter 4.1.0 correction: on inter-privilege interrupt (CPL 3 -> 0),
+    ; capture the interrupted user ESP from the hardware stack frame into
+    ; CPURegister.stack.esp ([esp+12]). POPAD ignores that slot on return.
+    test dword [esp+60], 3
+    jz .intraprivilege
+    mov eax, [esp+68]
+    mov [esp+12], eax
+.intraprivilege:
+
     mov ax, 0x10
     mov ds, ax
     mov es, ax
@@ -32,15 +41,6 @@ call_generic_handler:
     mov esi, ebp
     mov ecx, 17
     rep movsd
-    ; PUSHAD saves the kernel ESP on a privilege transition. Expose the
-    ; interrupted user ESP in CPURegister.stack.esp instead.
-    mov eax, [ebp+60]
-    and eax, 3
-    cmp eax, 3
-    jne .interrupt_stack_ready
-    mov eax, [ebp+68]
-    mov [edi-56], eax
-.interrupt_stack_ready:
     call main_interrupt_handler
     ; Return EAX explicitly; the C argument remains a by-value 68-byte copy.
     mov [ebp+28], eax

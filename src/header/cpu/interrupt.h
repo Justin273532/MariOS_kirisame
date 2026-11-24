@@ -59,6 +59,20 @@
 #define IRQ_PRIMARY_ATA  14
 #define IRQ_SECOND_ATA   15
 
+/* -- PIT Timer constants (Chapter 4.2.1.1) -- */
+#define PIT_MAX_FREQUENCY              1193182u
+#define PIT_TIMER_FREQUENCY            100u
+#define PIT_TIMER_COUNTER              (PIT_MAX_FREQUENCY / PIT_TIMER_FREQUENCY)
+#define PIT_COMMAND_REGISTER_PIO       0x43
+#define PIT_COMMAND_VALUE_BINARY_MODE  0b0
+#define PIT_COMMAND_VALUE_OPR_SQ_WAVE  (0b011 << 1)
+#define PIT_COMMAND_VALUE_ACC_LOHIBYTE (0b11 << 4)
+#define PIT_COMMAND_VALUE_CHANNEL      (0b00 << 6)
+#define PIT_COMMAND_VALUE (PIT_COMMAND_VALUE_BINARY_MODE | \
+    PIT_COMMAND_VALUE_OPR_SQ_WAVE | PIT_COMMAND_VALUE_ACC_LOHIBYTE | \
+    PIT_COMMAND_VALUE_CHANNEL)
+#define PIT_CHANNEL_0_DATA_PIO         0x40
+
 
 /**
  * CPURegister, store CPU registers values.
@@ -112,8 +126,8 @@ struct InterruptStack {
 
 /**
  * InterruptFrame, entirety of general CPU states exactly before interrupt.
- * On an inter-privilege interrupt, cpu.stack.esp is the interrupted user ESP;
- * otherwise it is the ESP saved by PUSHAD. Check InterruptStack for details.
+ * When used for interrupt handler, cpu.stack is kernel state before C function called,
+ * not user stack when it get called. Check InterruptStack and interprivilege interrupt for more detail.
  * 
  * @param cpu        CPU state
  * @param int_number Interrupt vector value
@@ -147,6 +161,9 @@ void set_tss_kernel_current_stack(void);
 // Activate PIC mask for keyboard only
 void activate_keyboard_interrupt(void);
 
+// Program PIT channel 0 and unmask IRQ0 timer interrupt
+void activate_timer_interrupt(void);
+
 // I/O port wait, around 1-4 microsecond, for I/O synchronization purpose
 void io_wait(void);
 
@@ -173,5 +190,7 @@ uint32_t main_interrupt_handler(struct InterruptFrame frame);
 
 /* A software-interrupt regression counter; kernel-origin int 0x30 uses it. */
 extern volatile uint32_t interrupt_test_count;
+/* Monotonic 100 Hz PIT tick counter incremented on IRQ0. */
+extern volatile uint32_t pit_tick_count;
 
 #endif

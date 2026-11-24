@@ -1,23 +1,25 @@
 bits 32
-section .user_header
-global _user_header
-extern _user_memory_end, _user_file_end
-_user_header:
-    dd 0x55534F4D
-    dd _start
-    dd _user_memory_end - 0x00400000
-    dd _user_file_end - 0x00400000
 section .text.start
 global _start
 extern main
-SYS_EXIT equ 15
+
+; Basic C Runtime (crt0.o) for MariOS MXEF executables.
+; Kernel sets up user stack on entry:
+;   [esp + 0] = argc (int)
+;   [esp + 4] = argv (char **)
 _start:
     cld
+    xor ebp, ebp
+    mov eax, [esp]        ; argc
+    mov ebx, [esp + 4]    ; argv
+    push ebx              ; arg2: char **argv
+    push eax              ; arg1: int argc
     call main
-    mov eax, SYS_EXIT
+    add esp, 8
+    mov ebx, eax          ; exit code returned by main()
+    mov eax, 12           ; SYS_EXIT
     int 0x30
-    cli
 .hang:
-    hlt
     jmp .hang
+
 section .note.GNU-stack noalloc noexec nowrite progbits
