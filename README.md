@@ -110,20 +110,9 @@ qemu-img --version | head -n1
 python3 -c "import PIL, numpy, imageio_ffmpeg; print('Python deps OK!')"
 ```
 
-### Langkah 4: (Opsional untuk Game DOOM) Siapkan `bin/doom1.wad`
+### Langkah 4: Build, Populate Disk & Run
 
-Karena folder `bin/` di-ignore oleh git, file `doom1.wad` (DOOM 1993 Shareware WAD, ~4,2 MB) perlu diletakkan secara manual sebelum `make populate-disk` jika ingin memainkan DOOM:
-
-```bash
-mkdir -p bin
-cp /path/ke/doom1.wad bin/doom1.wad
-```
-
-*(Tanpa `bin/doom1.wad`, seluruh fitur OS lain tetap berjalan normal.)*
-
----
-
-## Build, Populate Disk & Run
+File `assets/doom1.wad` (DOOM 1993 Shareware WAD) sudah tersedia langsung di repo dan otomatis dimasukkan ke MariFS saat `make populate-disk`.
 
 ```bash
 # 1. Build kernel ISO, 29 program MXEF, inserter MariFS, dan aset waifu + Bad Apple
@@ -151,4 +140,4 @@ python3 tests/run_bonus_verification.py
 | Error `Display 'sdl' is not available` atau `audio-pa` hilang | Install `qemu-system-gui` (`sudo apt install -y qemu-system-gui`). |
 | Tidak ada PulseAudio / error audio di host | Jalankan `make run-nosound`. |
 | Jendela QEMU tidak muncul di WSL2 | Pastikan WSL terbaru (`wsl --update` di PowerShell Windows) agar WSLg aktif. |
-| Perintah `doom` menampilkan `/doom1.wad not found` | Salin `doom1.wad` ke `bin/doom1.wad`, lalu jalankan ulang `make populate-disk && make run`. |
+| Perintah `doom` menampilkan `/doom1.wad not found` | Pastikan `assets/doom1.wad` ada, lalu jalankan ulang `make populate-disk && make run`. |

@@ -156,7 +156,8 @@ populate-disk: user inserter assets
 	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/marisa.bg / "$(DISK_IMAGE)"
 	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/waifu2.bg / "$(DISK_IMAGE)"
 	$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/badapple.vid / "$(DISK_IMAGE)"
-	@if [ -f "$(OUTPUT_FOLDER)/doom1.wad" ]; then $(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/doom1.wad / "$(DISK_IMAGE)"; fi
+	@if [ -f "assets/doom1.wad" ]; then $(OUTPUT_FOLDER)/inserter -f assets/doom1.wad / "$(DISK_IMAGE)"; \
+	elif [ -f "$(OUTPUT_FOLDER)/doom1.wad" ]; then $(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/doom1.wad / "$(DISK_IMAGE)"; fi
 	$(OUTPUT_FOLDER)/inserter -f tools/demo.sh /etc "$(DISK_IMAGE)"
 	@for app in clock hello pacman doom badapple; do \
 		$(OUTPUT_FOLDER)/inserter -f $(OUTPUT_FOLDER)/$$app /bin "$(DISK_IMAGE)" || exit 1; \

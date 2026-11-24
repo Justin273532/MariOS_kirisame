@@ -16,6 +16,7 @@
 *.bg
 *.vid
 *.wad
+!assets/doom1.wad
 
 # Python cache
 __pycache__/
