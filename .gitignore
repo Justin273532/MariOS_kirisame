@@ -1,3 +1,37 @@
+# Reference course kit & IDE / editor files
 .kit/
 .vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Build, compiler, and generated OS image/asset artifacts (bin/ also has bin/.gitignore)
 *.o
+*.d
+*.elf
+*.iso
+*.bin
+*.img
+*.bg
+*.vid
+*.wad
+!assets/doom1.wad
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS / WSL / debug & test capture artifacts
+*:Zone.Identifier
+.DS_Store
+Thumbs.db
+*.log
+*.ppm
+*.wav
+*.tmp
+
+# Optional: uncomment below if you do not want to store ~11 MB source media in git
+# assets/badapple.mp4
+# assets/badapple.m4a

@@ -23,4 +23,11 @@ struct BlockBuffer { uint8_t buf[BLOCK_SIZE]; } __attribute__((packed));
 void read_blocks(void *ptr, uint32_t logical_block_address, uint8_t block_count);
 void write_blocks(const void *ptr, uint32_t logical_block_address, uint8_t block_count);
 bool disk_has_error(void);
+/* Optional primary-slave raw swap device, never used by the filesystem. */
+uint32_t disk_swap_capacity(void);
+void read_swap_blocks(void *ptr, uint32_t lba, uint8_t count);
+void write_swap_blocks(const void *ptr, uint32_t lba, uint8_t count);
+/* Optional secondary-slave raw WAD device (IDE index=3) for real DOOM 1993. */
+uint32_t disk_wad_capacity(void);
+void read_wad_blocks(void *ptr, uint32_t lba, uint8_t count);
 #endif

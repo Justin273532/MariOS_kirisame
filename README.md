@@ -1,154 +1,143 @@
 ![Credit: 朧月](mascot.jpg)
 
-# MariOS — IF2130
+# MariOS_kirisame — IF2130 Operating System
 
-An i386 teaching kernel using the IF2130 edition of EXT2.
+**MariOS_kirisame** adalah sistem operasi 32-bit x86 Protected Mode untuk IF2130 Sistem Operasi.
 
-Contents: [Run](#run) · [Features](#features) · [Verification](#verification) · [Filesystem format](#filesystem-format)
-
-## Group Members
+## Anggota Kelompok yang Sangat Kontributif Baik dari Aspek Fisik, Mental, maupun Spiritual.
 
 | Nama | NIM | Kelas |
 | --- | --- | --- |
 | Matthew Allen Reynaldo | 13525001 | K-01 |
 | Justin William | 13525042 | K-03 |
 
-## Run
+## Fitur Utama
 
-### Requirements
+1. **Display Grafis Pixel & Tema Anime Waifu (Bochs VBE 640×480×32bpp)**
+   - Boot langsung ke mode grafis pixel 32-bit TrueColor (`640×480`, 80×28 karakter dengan font IBM VGA 8×16 + taskbar 32px + text cursor emas).
+   - **Animasi pembukaan (*Master Spark* radial reveal)** saat boot (tekan tombol apa saja untuk melewati).
+   - **Background Shell Anime Waifu**: default Marisa Kirisame dari `assets/marisa.jpg` (`/marisa.bg`) dan wallpaper kedua dari `mascot.jpg` (`/waifu2.bg`), dapat diganti langsung lewat perintah `waifu 1` / `waifu 2`.
+2. **Custom Filesystem `MariFS v1` (64 MiB, Non-EXT2 & Non-FAT32) + B+ Tree Indexing**
+   - Filesystem extent-based buatan sendiri (`src/filesystem/marifs.c`) dengan metadata lengkap (`name`, `filesize`, `is_present`, `parent_directory`), nested folders, CRUD penuh, dan streaming random-access offset read.
+   - **Order-8 B+ Tree Index** (`src/filesystem/marifs_btree.c`) untuk pencarian direktori dan `find` dalam kompleksitas O(log N) (`find -v <nama>`, `fsinfo`).
+3. **Kernel Heap (`kmalloc`/`kfree`) + User Heap (`SYS_SBRK`/`umalloc`) + Dynamic Process Size**
+   - Allocator kernel coalescing free-list berbasis frame fisik dinamis (`src/memory/kheap.c`).
+   - Allocator user-space (`umalloc`/`urealloc`/`ufree`) di atas `SYS_SBRK` (`src/user/lib/userlib.c`).
+   - PCB menggunakan linked list dinamis (`struct ProcessPageNode`) tanpa batas halaman statis (`src/process/process.c`).
+4. **Simple Executable Format (`MXEF`) + Basic C Runtime (`crt0.o` dengan `argc`/`argv`)**
+   - Setiap program user dikemas oleh `tools/pack_mxef.py` ke format `MXEF` dengan alignment section `.text`, `.rodata`, `.data`, `.bss`.
+   - Proteksi halaman hardware: `.text` dan `.rodata` dipetakan **Read-Only** (`PTE.RW=0`, `CR0.WP=1`) — uji dengan `rotest` (hanya proses pelanggar yang dihentikan oleh `#PF 0x0E`).
+   - `src/user/crt0.s` meneruskan `int main(int argc, char *argv[])` dan mengembalikan exit code ke `SYS_EXIT`.
+5. **Shell Lengkap, Dynamic `PATH`, & Separate `/bin/` Commands**
+   - **Dynamic `PATH` Array** di heap user yang persisten di `/etc/path` (`export`, `export PATH=...`, `export -a`, `export -r`, `pathdump`).
+   - **Perintah terpisah di `/bin/`** dengan eksekusi blocking (`SYS_WAITPID`), background (`exec <cmd>` / `&`), pipeline (`|`), dan interupsi `Ctrl+C`: `ls`, `cat`, `mkdir`, `cp` (`-r`), `rm` (`-r`), `mv`, `find` (`-v`), `grep` (regex `^ $ . * + ? [...]`), `echo`, `ps`, `kill`, `fsinfo`, `heapinfo`, `rotest`, `shutdown`, `reboot`, `beep`, `netinfo`, `udp`, `winclock`, `sysmon`, `paint`, `marisa`, `hello`, `clock`, `pacman`, `badapple`, `doom`.
+   - **Shell UX**: Riwayat perintah (`Up`/`Down`, `history`), **Full-Color Kernel Scrollback** 512 baris (`PageUp`/`PageDown`/Shift+Up/scroll wheel mouse tanpa mengubah warna teks), **Tab Autocomplete** (perintah + file/folder), dan **Shell Script Execution** (`sh /etc/demo.sh` atau `/etc/demo.sh`).
+6. **Window Compositor & Hardware Drivers**
+   - **Window Compositor** (`src/driver/compositor.c`): beberapa jendela aplikasi berjalan side-by-side (`exec winclock`, `exec sysmon`, `exec paint`), dapat di-drag & diklik dengan mouse atau diganti fokusnya via `F2` / `Ctrl+Tab` / `Alt+Tab`.
+   - **Mouse Real-Time 1:1 (`vmmouse` + PS/2 IntelliMouse IRQ12)** (`src/driver/mouse.c`): mendukung protokol absolut QEMU/VMware `vmmouse` (port `0x5658`) untuk sinkronisasi 1:1 non-inverted tanpa grab mouse + fallback PS/2 IntelliMouse scroll wheel.
+   - **Sound Blaster 16 ISA DMA PCM Audio (IRQ5)** (`src/driver/sb16.c`) + **PC Speaker (PIT Channel 2)** (`src/driver/speaker.c`): playback PCM nyata untuk video dan `beep <freq> <ms>` / `beep melody`.
+   - **RTL8139 Network Card + Ethernet/ARP/IPv4/ICMP/UDP Stack** (`src/driver/rtl8139.c`, `src/net/net.c`): `netinfo`, `udp selftest`, `udp send <ip> <port> <msg>`, `udp listen <port>`.
+7. **Graphical Bad Apple!! (>15 FPS + Audio) & Real 1993 DOOM (dengan Save/Load MariFS)**
+   - `badapple`: memutar `/badapple.vid` (encoded dari `assets/badapple.mp4` + `assets/badapple.m4a`) pada resolusi native **480×360 @ 18 FPS** + audio nyata **11025 Hz PCM via SB16** (mode grafis saja, tekan `Q` / `Esc` / `Ctrl+C` untuk keluar instan).
+   - `doom`: engine resmi id Software DOOM 1993 (`doomgeneric`) membaca `/doom1.wad` langsung dari MariFS, lengkap dengan **Save Game (`F2`) dan Load Game (`F3`) persisten** di `/doom/doomsav*.dsg`.
 
-Use a Linux development environment with a graphical display for the QEMU
-window. Install GNU Make, GCC with 32-bit compilation support, GNU binutils
-(`ld`), NASM, genisoimage, QEMU (`qemu-system-i386` and `qemu-img`), and Python 3.
-Python is needed to create the disk image as well as to run tests.
+---
 
-### First launch
+## System Dependencies & Versi
 
-Run these commands in your host computer's terminal.
+Lingkungan yang direkomendasikan dan teruji penuh adalah **Ubuntu 24.04 LTS (native Linux atau WSL2 + WSLg)** pada arsitektur `x86_64`.
 
-1. Open the project folder containing `Makefile`. Replace the example path with
-   the location of your copy:
+### 1. System / APT Dependencies
 
-   ```sh
-   cd /path/to/MariOS_kirisame
-   ```
+| Paket / Tool | Kegunaan | Versi Teruji | Minimum Disarankan | Status |
+| --- | --- | --- | --- | --- |
+| `build-essential` (`gcc`, `ld`, `make`) | Compile kernel, 29 program MXEF 32-bit (`-m32`), dan host `inserter` 64-bit | GCC `13.3.0`, Binutils `2.42`, Make `4.3` | GCC `>= 10`, Make `>= 4.2` | **Wajib** |
+| `gcc-multilib` | Dukungan header/toolchain 32-bit (`-m32`) pada distro Linux 64-bit | Mengikuti GCC | Mengikuti GCC | **Disarankan** |
+| `nasm` | Assemble `kernel-entrypoint.s`, `intsetup.s`, `context-switch.s`, `crt0.s` | `2.16.01` | `>= 2.14` | **Wajib** |
+| `genisoimage` | Membuat bootable GRUB ISO (`bin/OS2025.iso`) | `1.1.11` | `>= 1.1` | **Wajib** |
+| `qemu-system-x86` | Emulator `qemu-system-i386` (Bochs VBE, VMMouse, SB16, RTL8139) | `8.2.2` | `>= 7.0` *(8.x disarankan)* | **Wajib** |
+| `qemu-system-gui` | Modul display `ui-sdl.so`, `ui-gtk.so` dan audio `audio-pa.so` (PulseAudio) | `8.2.2` | Sama dengan `qemu-system-x86` | **Wajib** |
+| `qemu-utils` | Menyediakan `qemu-img` (dipakai `tools/create_disk.py` untuk disk 64 MiB) | `8.2.2` | `>= 6.0` | **Wajib** |
+| `python3` & `python3-pip` | Menjalankan seluruh skrip build di `tools/` dan pengujian di `tests/` | `3.12.3` | **`>= 3.10`** *(PEP 604 union syntax)* | **Wajib** |
+| `gdb` | Remote kernel debugging (`make debug`) | `15.1` | `>= 10` | Opsional |
 
-2. Build the kernel and bootable CD image:
+### 2. Python Dependencies
 
-   ```sh
-   make all
-   ```
+| Package | Dipakai Oleh | Versi Teruji | Minimum Disarankan |
+| --- | --- | --- | --- |
+| `Pillow` (`PIL`) | `tools/make_assets.py` (konversi wallpaper ke RGB565), `tests/run_bonus_verification.py` | `10.2.0` | `>= 9.0` |
+| `numpy` | `tools/make_badapple.py` (encoder Delta-RLE `badapple.vid`) | `1.26.4` | `>= 1.21` |
+| `imageio-ffmpeg` | `tools/make_badapple.py` (decode MP4/M4A → gray + PCM; sudah membundel binary `ffmpeg`) | `0.8.1` | `>= 0.4.9` |
 
-   This produces `bin/kernel` and `bin/OS2025.iso`.
+---
 
-3. Create a **new** 4 MiB virtual disk for your saved files. Do this only once
-   for each new disk:
+## Cara Instalasi
 
-   ```sh
-   make disk DISK_IMAGE=bin/my-new-disk.bin
-   ```
+### Langkah 1: Install System Dependencies (Ubuntu / Debian / WSL2)
 
-   If that filename already exists, choose another filename for a fresh disk.
-   The command refuses to overwrite existing images.
-
-4. Start the OS in QEMU using that disk:
-
-   ```sh
-   make run DISK_IMAGE=bin/my-new-disk.bin
-   ```
-
-   After GRUB hands control to the kernel, click the QEMU display and type.
-   The kernel echoes characters using the loop from Book section 1.3.3 (page
-   60). Enter starts a new line; Backspace erases a character on the current
-   line and cannot erase earlier lines. Text wraps at 80 columns; output beyond
-   the 25-row display is not scrolled. Shift/Caps Lock handling comes from the
-   keyboard driver.
-
-   This is the keyboard/framebuffer input example through Milestone 2. Commands
-   are not executed; the shell is covered in Book chapter 3. There are no
-   custom menus.
-
-### Launch again with your saved disk
-
-From the project folder, run only:
-
-```sh
-make run DISK_IMAGE=bin/my-new-disk.bin
+```bash
+sudo apt update && sudo apt install -y \
+    git build-essential gcc-multilib nasm genisoimage \
+    qemu-system-x86 qemu-system-gui qemu-utils \
+    python3 python3-pip python3-pil python3-numpy
 ```
 
-`make run` rebuilds changed source files automatically. It uses the existing disk;
-you do not need to run `make disk` again. Use the same `DISK_IMAGE` path each time.
-The filesystem formats any disk whose signature is missing or mismatched.
-Do not point it at a disk containing data you need to preserve.
-Build and clean targets preserve disk images.
+*(Opsional: tambahkan `gdb` jika ingin menggunakan `make debug`.)*
 
-### Troubleshooting and debugging
+### Langkah 2: Install Python Dependency (`imageio-ffmpeg`)
 
-- **Command not found:** install the missing tool from the requirements above.
-- **Missing disk image:** create a new image with `make disk`, or pass the path to
-  an existing image using `DISK_IMAGE=...`.
-- **QEMU cannot open a display:** run from a graphical desktop, or configure
-  graphical application support in your Linux/WSL environment.
-- **Filesystem initialization:** use a fresh disk created by `make disk` or a disk
-  previously initialized by this filesystem version. A missing or mismatched
-  signature triggers formatting and destroys the disk's previous contents;
-  matching signatures with invalid metadata are refused without formatting.
-- **Paused at startup:** use `make run` for normal use. `make debug` deliberately
-  waits for a debugger before running the OS.
+- **Ubuntu 24.04 / Python 3.12+:**
+  ```bash
+  pip3 install --user --break-system-packages imageio-ffmpeg
+  ```
+- **Ubuntu 22.04 / Python 3.10–3.11:**
+  ```bash
+  pip3 install --user imageio-ffmpeg
+  ```
 
-For debugging, run `make debug DISK_IMAGE=bin/my-new-disk.bin`. This starts QEMU
-paused with a GDB server on port 1234; kernel symbols are in `bin/kernel`.
+*(Jika `python3-pil` / `python3-numpy` tidak dipasang lewat `apt`, install ketiganya via pip: `pip3 install --user --break-system-packages pillow numpy imageio-ffmpeg`.)*
 
-## Features
+### Langkah 3: Verifikasi Instalasi
 
-- Book-style kernel initialization: GDT, PIC/IDT, keyboard and filesystem,
-  followed by the keyboard echo loop from Book section 1.3.3. No custom menus.
-- Explicit null, kernel-code and kernel-data GDT descriptors (Book section 0.3.2).
-- Protected-mode boot, 2 MiB kernel stack, interrupts and VGA framebuffer driver.
-- Keyboard event queue, modifiers and special-key decoding alongside the Book's
-  character-buffer interface.
-- ATA PIO sector transfers with bounded polling, multi-sector I/O, and error handling.
-- Persistent filesystem creation, nested directories, file reads/writes/deletion,
-  first-fit allocation, direct/single/double-indirect blocks, and storage reclamation.
+Pastikan semua tool dan library Python terdeteksi tanpa error:
 
-`kernel_setup()` is the C entry point specified in Book section 0.2.1. The GDT
-initializers fill the Book's TODOs using the values in its section 0.3.2 table.
-`initialize_idt()` enables interrupts after loading IDTR, as in section 1.2.4.
-Existing test builds still invoke the regression harness; that hook is absent
-from the normal kernel's compiled code.
-
-## Verification
-
-```sh
-make test          # Complete suite, using new disposable images
-make test-disk     # Actual ATA transfers, errors, guards, restart persistence
-make test-baseline # GDT/IDT, interrupts, VGA, keyboard decoder and QEMU input
-make test-host     # ASan/UBSan filesystem tests and independent image checks
-make test-fs       # Filesystem operations and persistence in QEMU
-make test-boot     # Production keyboard echo, reboot, disk preservation
+```bash
+gcc --version | head -n1
+nasm --version
+genisoimage --version
+qemu-system-i386 --version | head -n1
+qemu-img --version | head -n1
+python3 -c "import PIL, numpy, imageio_ffmpeg; print('Python deps OK!')"
 ```
 
-Evidence is retained under `bin/tests/`. Host tests cover allocation exhaustion, directory growth, indirect boundaries,
-disk I/O errors, and exact contents.
-LeakSanitizer is disabled for the ptrace-based test environment; ASan and UBSan
-remain enabled.
+### Langkah 4: Build, Populate Disk & Run
 
-## Filesystem format
+File `assets/doom1.wad` (DOOM 1993 Shareware WAD) sudah tersedia langsung di repo dan otomatis dimasukkan ke MariFS saat `make populate-disk`.
 
-The course format uses 512-byte blocks, eight block groups, packed 70-byte inodes,
-and 9-byte directory headers; it is not a Linux EXT2 image. `write` uses
-`is_directory` to select the object type; a regular file may have size zero.
-`read_directory` returns the directory inode. A missing or mismatched signature
-causes the 4 MiB disk to be formatted. This is destructive: the filesystem does
-not preserve or migrate other disk formats. If the signature matches but the
-metadata is invalid or incompatible, initialization fails without formatting.
+```bash
+# 1. Build kernel ISO, 29 program MXEF, inserter MariFS, dan aset waifu + Bad Apple
+make all
 
-On 2026-10-21, the sample downloaded from the
-[official template](https://github.com/Nathan-Marpaung/os-template-2026/tree/main/.kit/ch2)
-matched the bundled sample exactly (SHA-256
-`a24cb83c234b6f51944b2fe70185a445ead6e8f45ac6101398eee40ff20e48cb`).
-It uses a layout incompatible with this implementation despite having the same
-signature, so it is refused without modification. The boot test verifies this
-behavior on a disposable copy.
+# 2. Buat & isi disk MariFS 64 MiB (bin/storage.bin) dengan seluruh program & aset
+make populate-disk
 
-Metadata is persisted, but there is no journal or power-loss atomicity guarantee.
+# 3. Jalankan MariOS_kirisame di QEMU (VBE 640x480 + VMMouse + RTL8139 + SB16 PulseAudio)
+make run
+
+# Alternatif mode jalankan QEMU:
+make run-gtk      # Menggunakan GTK3 yang dipaksa ke X11 (jika lebih suka menu bar GTK)
+make run-nosound  # Tanpa host audio (untuk mesin tanpa PulseAudio)
+make run-audio    # PulseAudio + SB16 + PC Speaker host aktif
+
+# 4. Jalankan verifikasi otomatis 12 fitur bonus di QEMU headless
+python3 tests/run_bonus_verification.py
+```
+
+### Troubleshooting
+
+| Masalah | Solusi |
+| --- | --- |
+| Error `Display 'sdl' is not available` atau `audio-pa` hilang | Install `qemu-system-gui` (`sudo apt install -y qemu-system-gui`). |
+| Tidak ada PulseAudio / error audio di host | Jalankan `make run-nosound`. |
+| Jendela QEMU tidak muncul di WSL2 | Pastikan WSL terbaru (`wsl --update` di PowerShell Windows) agar WSLg aktif. |
+| Perintah `doom` menampilkan `/doom1.wad not found` | Pastikan `assets/doom1.wad` ada, lalu jalankan ulang `make populate-disk && make run`. |

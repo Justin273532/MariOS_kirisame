@@ -7,6 +7,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import json
+sys.dont_write_bytecode = True
+from evidence import source_manifest
 
 
 def main():
@@ -15,6 +18,7 @@ def main():
     parent.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="host-", dir=parent))
     print(f"Hosted test evidence: {run.relative_to(root)}", flush=True)
+    (run / "sources.json").write_text(json.dumps(source_manifest(), indent=2) + "\n")
     flags = ["-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror",
              "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
              "-fno-pie", "-I", str(root / "src")]
@@ -22,7 +26,7 @@ def main():
         ["gcc", *flags, "-Dread=ext2_read", "-Dwrite=ext2_write",
          "-Ddelete=ext2_delete", "-c", "src/filesystem/ext2.c",
          "-o", str(run / "ext2.o")],
-        ["gcc", *flags, "-Werror", "-c", "tests/host_fs_test.c", "-o", str(run / "test.o")],
+        ["gcc", *flags, "-Werror", "-c", "tests/host/filesystem.c", "-o", str(run / "test.o")],
         ["gcc", "-fsanitize=address,undefined", "-no-pie", str(run / "ext2.o"),
          str(run / "test.o"), "-o", str(run / "host_fs_test")],
         [str(run / "host_fs_test"), str(run / "images")],

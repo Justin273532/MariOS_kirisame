@@ -214,7 +214,6 @@ class Image:
         require(mode in (0x4000, 0x8000), f"inode {number}: invalid mode {node[0]:#x}")
         blocks = self.inode_blocks(number, node)
         if mode == 0x8000:
-            require(node[1] > 0, f"inode {number}: empty regular file violates selected kit convention")
             data = b"".join(self.block(value) for value in blocks)
             require(not any(data[node[1]:]), f"inode {number}: nonzero final-block slack")
             self.files[path] = data[:node[1]]
@@ -263,6 +262,17 @@ class Image:
             expected = {"/file": payload, "/dir/nested/bytes": payload}
             require(self.directories == {"/", "/dir", "/dir/nested"},
                     "nested: wrong directory tree")
+        elif kind == "empty-file":
+            expected = {"/file": bytes([0, 1, 2, 255, 128, 0, 42]),
+                        "/dir/nested/bytes": bytes([0, 1, 2, 255, 128, 0, 42]),
+                        "/empty": b""}
+            require(self.directories == {"/", "/dir", "/dir/nested"},
+                    "empty-file: wrong directory tree")
+        elif kind == "moves":
+            payload = bytes([0, 1, 2, 255, 128, 0, 42])
+            expected = {"/A/taken": payload, "/B/moved/renamed": payload}
+            require(self.directories == {"/", "/A", "/B", "/B/moved"},
+                    "moves: wrong tree after directory relocation")
         elif kind == "boundaries":
             sizes = [1, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049,
                      6143, 6144, 6145, 71679, 71680, 71681, 150001]

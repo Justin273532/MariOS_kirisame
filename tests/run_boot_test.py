@@ -13,6 +13,7 @@ import time
 # Imports only share QMP transport; this executes the production ISO without test hooks.
 sys.dont_write_bytecode = True
 from run_qemu_tests import ROOT, qmp, wait_qmp_line, key_chord
+from evidence import source_manifest
 
 
 def digest(path):
@@ -79,7 +80,7 @@ def production_boot(iso, image, folder, name, expected, timeout):
                 in_cursor = eip and cursor_range[0] <= int(eip[1], 16) < cursor_range[1]
                 if eip and flags and int(flags[1], 16) & 0x200 and (in_poll or in_cursor):
                     state = qmp(proc, "human-monitor-command", {
-                        "command-line": f"xp /1bx {ready_address:#x}"})
+                        "command-line": f"x /1bx {ready_address:#x}"})
                     value = re.search(r":\s*(0x[0-9a-fA-F]+)", state["return"])
                     filesystem_ready = bool(value and int(value[1], 16))
                     if filesystem_ready == (expected == "EXT2 ready"):
@@ -195,7 +196,7 @@ def main():
     parent.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="production-", dir=parent))
     print(f"Production test artifacts: {folder}", flush=True)
-    report = {"passed": False, "iso": str(iso), "iso_sha256": digest(iso), "boots": {}}
+    report = {"passed": False, "iso": str(iso), "iso_sha256": digest(iso), "boots": {}, "sources": source_manifest()}
     original_sample = ROOT / ".kit" / "ch2" / "sample-image.bin"
     sample_hash = digest(original_sample)
     try:

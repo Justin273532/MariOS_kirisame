@@ -81,11 +81,14 @@ void get_keyboard_buffer(char *buf);
 /* Nonblocking event FIFO, independent of the legacy character buffer. */
 bool keyboard_read_event(struct KeyboardEvent *event);
 uint16_t keyboard_get_modifiers(void);
+/* Live real-time held-key bitmask for smooth 3D/arcade games without typematic stutter. */
+uint32_t keyboard_get_held_mask(void);
 /* Cumulative counter; overflow drops newest events but updates key state. */
 uint32_t keyboard_get_dropped_events(void);
 
 /* Caller must have interrupts disabled; intended for IRQ1 and decoder tests. */
 void keyboard_handle_scancode(uint8_t scancode);
 void keyboard_isr(void);
+bool keyboard_consume_ctrl_c(void);
 
 #endif

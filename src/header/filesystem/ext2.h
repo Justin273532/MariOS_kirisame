@@ -313,7 +313,7 @@ bool is_directory_empty(uint32_t inode);
 /**
  * @brief EXT2 Folder / Directory read
  * @param prequest buf points to an EXT2Inode; buffer_size must be at least
- *                 sizeof(struct EXT2Inode). This follows the Book return contract.
+ *                 sizeof(struct EXT2Inode).
  * @return Error code: 0 success - 1 not a folder - 2 not found - 3 parent folder invalid - -1 unknown
  */
 int8_t read_directory(struct EXT2DriverRequest *prequest);
@@ -345,6 +345,22 @@ int8_t write(struct EXT2DriverRequest *request);
  * @return Error code: 0 success - 1 not found - 2 folder is not empty - 3 parent folder invalid -1 unknown
  */
 int8_t delete(struct EXT2DriverRequest request);
+
+/* Directory enumeration and metadata-only move for the Chapter 3 shell.
+ * list: 0 item, 1 end, -1 invalid/I/O; lookup: 0 found, 1 absent, -1 invalid.
+ * move: 0 success, 1 source absent, 2 destination exists, -1 invalid/I/O.
+ * No hard links, replacement, journaling or power-loss atomicity is implied. */
+struct EXT2DirectoryItem {
+    uint32_t inode;
+    uint32_t size;
+    uint8_t file_type;
+    uint8_t name_len;
+    char name[256];
+};
+int8_t ext2_list(uint32_t parent, uint32_t index, struct EXT2DirectoryItem *item);
+int8_t ext2_lookup(struct EXT2DriverRequest request, struct EXT2DirectoryItem *item);
+int8_t ext2_move(struct EXT2DriverRequest source, uint32_t destination_parent,
+                 const char *name, uint8_t name_len);
 
 /* =============================== MEMORY ==========================================*/
 
