@@ -1,4 +1,5 @@
 #include "header/driver/keyboard.h"
+#include "header/driver/compositor.h"
 #include "header/cpu/portio.h"
 #include "header/stdlib/string.h"
 
@@ -38,7 +39,7 @@ static uint32_t head, tail, queued, dropped;
 static bool down[256];
 static uint16_t modifiers;
 static uint8_t pause_position;
-
+static volatile bool ctrl_c_pending = false;
 
 static uint32_t keyboard_irq_save(void) {
     uint32_t flags;
@@ -48,6 +49,14 @@ static uint32_t keyboard_irq_save(void) {
 
 static void keyboard_irq_restore(uint32_t flags) {
     __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+}
+
+bool keyboard_consume_ctrl_c(void) {
+    uint32_t flags = keyboard_irq_save();
+    bool was = ctrl_c_pending;
+    ctrl_c_pending = false;
+    keyboard_irq_restore(flags);
+    return was;
 }
 
 
@@ -86,6 +95,34 @@ uint16_t keyboard_get_modifiers(void) {
     uint16_t result = modifiers;
     keyboard_irq_restore(flags);
     return result;
+}
+
+uint32_t keyboard_get_held_mask(void) {
+    uint32_t flags = keyboard_irq_save();
+    uint32_t mask = 0;
+    if (down[0x11]) mask |= (1u << 0);  /* W */
+    if (down[0x1E]) mask |= (1u << 1);  /* A */
+    if (down[0x1F]) mask |= (1u << 2);  /* S */
+    if (down[0x20]) mask |= (1u << 3);  /* D */
+    if (down[0x80 | 0x48]) mask |= (1u << 4);  /* UP */
+    if (down[0x80 | 0x50]) mask |= (1u << 5);  /* DOWN */
+    if (down[0x80 | 0x4B]) mask |= (1u << 6);  /* LEFT */
+    if (down[0x80 | 0x4D]) mask |= (1u << 7);  /* RIGHT */
+    if (down[0x39]) mask |= (1u << 8);  /* SPACE */
+    if (down[0x1D] || down[0x80 | 0x1D]) mask |= (1u << 9);  /* CTRL */
+    if (down[0x2A] || down[0x36]) mask |= (1u << 10); /* SHIFT */
+    if (down[0x12]) mask |= (1u << 11); /* E */
+    if (down[0x21]) mask |= (1u << 12); /* F */
+    if (down[0x10]) mask |= (1u << 13); /* Q */
+    if (down[0x01]) mask |= (1u << 14); /* ESC */
+    if (down[0x02]) mask |= (1u << 15); /* 1 */
+    if (down[0x03]) mask |= (1u << 16); /* 2 */
+    if (down[0x04]) mask |= (1u << 17); /* 3 */
+    if (down[0x05]) mask |= (1u << 18); /* 4 */
+    if (down[0x0F] || down[0x32]) mask |= (1u << 19); /* TAB or M */
+    if (down[0x13]) mask |= (1u << 20); /* R */
+    keyboard_irq_restore(flags);
+    return mask;
 }
 
 uint32_t keyboard_get_dropped_events(void) {
@@ -197,11 +234,25 @@ void keyboard_handle_scancode(uint8_t scancode) {
         .key = key, .modifiers = modifiers, .pressed = pressed, .repeat = repeat
     };
     if (pressed) translate(&event);
+    /* Ctrl+C interrupts any blocking foreground process cleanly */
+    if (pressed && !repeat && key == 0x2Eu && (modifiers & KEY_MOD_CTRL)) {
+        ctrl_c_pending = true;
+    }
+    /* Handle F2 / Ctrl+Tab / Alt+Tab and focused GUI window keys immediately on IRQ1 */
+    if (compositor_handle_key(event.key, event.has_character ? event.character : 0,
+                              event.pressed, event.modifiers)) {
+        return;
+    }
     enqueue(event);
 }
 
 void keyboard_isr(void) {
-    /* Exactly one data read per IRQ, even while input is disabled. No loops. */
+    uint8_t st = in(KEYBOARD_STATUS_PORT);
+    if ((st & 0x01u) == 0 || (st & 0x20u) != 0) {
+        /* Ignore empty buffer or PS/2 AUX mouse byte so we never desync mouse packets */
+        pic_ack(IRQ_KEYBOARD);
+        return;
+    }
     uint8_t scancode = in(KEYBOARD_DATA_PORT);
     keyboard_handle_scancode(scancode);
     pic_ack(IRQ_KEYBOARD);
