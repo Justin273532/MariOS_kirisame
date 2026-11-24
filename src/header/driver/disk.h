@@ -27,4 +27,7 @@ bool disk_has_error(void);
 uint32_t disk_swap_capacity(void);
 void read_swap_blocks(void *ptr, uint32_t lba, uint8_t count);
 void write_swap_blocks(const void *ptr, uint32_t lba, uint8_t count);
+/* Optional secondary-slave raw WAD device (IDE index=3) for real DOOM 1993. */
+uint32_t disk_wad_capacity(void);
+void read_wad_blocks(void *ptr, uint32_t lba, uint8_t count);
 #endif

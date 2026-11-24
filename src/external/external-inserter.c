@@ -7,123 +7,171 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
-#define read ext2_read
-#define write ext2_write
-#define delete ext2_delete
-#include "header/filesystem/ext2.h"
-#undef read
-#undef write
-#undef delete
 
-static uint8_t storage[DISK_SPACE];
-static bool io_error, replace;
+#include "header/filesystem/marifs.h"
+
+static uint8_t storage[MARIFS_DISK_BYTES];
+static bool io_error = false;
+static bool replace_flag = false;
+
 void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
-    io_error = !ptr || !count || lba >= DISK_SPACE / BLOCK_SIZE || count > DISK_SPACE / BLOCK_SIZE - lba;
-    if (!io_error) memcpy(ptr, storage + (size_t)lba * BLOCK_SIZE, (size_t)count * BLOCK_SIZE);
+    io_error = !ptr || !count || lba >= MARIFS_TOTAL_BLOCKS || count > MARIFS_TOTAL_BLOCKS - lba;
+    if (!io_error)
+        memcpy(ptr, storage + (size_t)lba * BLOCK_SIZE, (size_t)count * BLOCK_SIZE);
 }
+
 void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
-    io_error = !ptr || !count || lba >= DISK_SPACE / BLOCK_SIZE || count > DISK_SPACE / BLOCK_SIZE - lba;
-    if (!io_error) memcpy(storage + (size_t)lba * BLOCK_SIZE, ptr, (size_t)count * BLOCK_SIZE);
+    io_error = !ptr || !count || lba >= MARIFS_TOTAL_BLOCKS || count > MARIFS_TOTAL_BLOCKS - lba;
+    if (!io_error)
+        memcpy(storage + (size_t)lba * BLOCK_SIZE, ptr, (size_t)count * BLOCK_SIZE);
 }
+
 bool disk_has_error(void) { return io_error; }
 
-static bool insert(const char *path, uint32_t parent, const char *name) {
-    struct stat status;
-    size_t length = strlen(name);
-    if (!length || length > 255 || lstat(path, &status) != 0 ||
-        (!S_ISREG(status.st_mode) && !S_ISDIR(status.st_mode))) {
+static bool ensure_dir_path(const char *dir_path, uint32_t *out_parent) {
+    uint32_t cur = MARIFS_ROOT_ID;
+    if (!dir_path || !dir_path[0] || strcmp(dir_path, "/") == 0 || strcmp(dir_path, "1") == 0) {
+        *out_parent = MARIFS_ROOT_ID;
+        return true;
+    }
+    /* Support numeric parent inode OR absolute path like /bin or /etc */
+    if (dir_path[0] != '/') {
+        char *end = NULL;
+        unsigned long val = strtoul(dir_path, &end, 10);
+        if (end && *end == '\0' && val >= MARIFS_ROOT_ID && val < MARIFS_MAX_ENTRIES) {
+            *out_parent = (uint32_t)val;
+            return true;
+        }
+    }
+    const char *p = dir_path;
+    while (*p == '/') ++p;
+    while (*p) {
+        const char *s = p;
+        while (*p && *p != '/') ++p;
+        size_t len = (size_t)(p - s);
+        if (len == 0 || len > MARIFS_MAX_NAME_LEN) return false;
+        char seg[64];
+        memcpy(seg, s, len);
+        seg[len] = '\0';
+        struct MariFSRequest req = {
+            .buf = NULL, .name = seg, .name_len = (uint8_t)len,
+            .parent_inode = cur, .buffer_size = 0, .is_directory = true,
+        };
+        struct MariFSDirItem item;
+        if (marifs_lookup(req, &item) != 0) {
+            if (marifs_write(&req) != 0 || marifs_lookup(req, &item) != 0)
+                return false;
+        }
+        if (item.file_type != FS_FT_DIR) return false;
+        cur = item.inode;
+        while (*p == '/') ++p;
+    }
+    *out_parent = cur;
+    return true;
+}
+
+static bool insert_path(const char *path, uint32_t parent, const char *name) {
+    struct stat st;
+    size_t len = strlen(name);
+    if (!len || len > MARIFS_MAX_NAME_LEN || lstat(path, &st) != 0 ||
+        (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
         fprintf(stderr, "inserter: invalid file, directory or name: %s\n", path);
         return false;
     }
-    struct EXT2DriverRequest request = {.name = (char *)name, .name_len = (uint8_t)length,
-        .parent_inode = parent, .is_directory = S_ISDIR(status.st_mode)};
-    struct EXT2DirectoryItem existing;
-    int found = ext2_lookup(request, &existing);
-    if (found < 0 || (found == 0 && !replace)) {
+    struct MariFSRequest req = {
+        .buf = NULL, .name = (char *)name, .name_len = (uint8_t)len,
+        .parent_inode = parent, .buffer_size = 0, .is_directory = S_ISDIR(st.st_mode),
+    };
+    struct MariFSDirItem existing;
+    int found = marifs_lookup(req, &existing);
+    if (found < 0 || (found == 0 && !replace_flag)) {
         fprintf(stderr, "inserter: invalid parent or duplicate name: %s\n", name);
         return false;
     }
-    if (request.is_directory) {
-        if (found == 0 && existing.file_type != EXT2_FT_DIR) return false;
-        if (found != 0 && ext2_write(&request) != 0) return false;
-        if (ext2_lookup(request, &existing) != 0) return false;
+    if (req.is_directory) {
+        if (found == 0 && existing.file_type != FS_FT_DIR) return false;
+        if (found != 0 && marifs_write(&req) != 0) return false;
+        if (marifs_lookup(req, &existing) != 0) return false;
         DIR *folder = opendir(path);
         if (!folder) return false;
-        bool success = true;
+        bool ok = true;
         struct dirent *entry;
-        for (;;) {
-            errno = 0;
-            entry = readdir(folder);
-            if (!entry) { if (errno) success = false; break; }
+        while ((entry = readdir(folder)) != NULL) {
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
             size_t bytes = strlen(path) + strlen(entry->d_name) + 2;
             char *child = malloc(bytes);
-            if (!child) { success = false; break; }
+            if (!child) { ok = false; break; }
             snprintf(child, bytes, "%s/%s", path, entry->d_name);
-            success = insert(child, existing.inode, entry->d_name);
+            ok = insert_path(child, existing.inode, entry->d_name);
             free(child);
-            if (!success) break;
+            if (!ok) break;
         }
-        if (closedir(folder) != 0) success = false;
-        return success;
+        closedir(folder);
+        return ok;
     }
-    if (status.st_size < 0 || (uint64_t)status.st_size > DISK_SPACE) return false;
-    uint32_t size = (uint32_t)status.st_size;
+    if (st.st_size < 0 || (uint64_t)st.st_size > MARIFS_DISK_BYTES) return false;
+    uint32_t size = (uint32_t)st.st_size;
     uint8_t *data = malloc(size ? size : 1);
     if (!data) return false;
-    FILE *input = fopen(path, "rb");
-    if (!input) { free(data); return false; }
-    bool success = fread(data, 1, size, input) == size && fgetc(input) == EOF && !ferror(input);
-    if (fclose(input) != 0) success = false;
-    request.buf = data;
-    request.buffer_size = size;
-    if (success && found == 0) {
-        if (existing.file_type != EXT2_FT_REG_FILE || ext2_delete(request) != 0) success = false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) { free(data); return false; }
+    bool ok = fread(data, 1, size, fp) == size && !ferror(fp);
+    fclose(fp);
+
+    req.buf = data;
+    req.buffer_size = size;
+    if (ok && found == 0) {
+        if (existing.file_type != FS_FT_REG_FILE || marifs_delete(req) != 0)
+            ok = false;
     }
-    if (success) success = ext2_write(&request) == 0;
-    if (success) {
-        uint8_t *copy = malloc(size ? size : 1);
-        if (!copy) success = false;
+    if (ok) ok = (marifs_write(&req) == 0);
+    if (ok && size > 0) {
+        uint8_t *verify = malloc(size);
+        if (!verify) ok = false;
         else {
-            request.buf = copy;
-            success = ext2_read(request) == 0 && memcmp(copy, data, size) == 0;
-            free(copy);
+            req.buf = verify;
+            ok = (marifs_read(req) == 0 && memcmp(verify, data, size) == 0);
+            free(verify);
         }
     }
     free(data);
-    return success;
+    return ok;
 }
+
 int main(int argc, char **argv) {
     int first = 1;
-    if (argc > 1 && !strcmp(argv[1], "-f")) { replace = true; ++first; }
+    if (argc > 1 && !strcmp(argv[1], "-f")) { replace_flag = true; ++first; }
     if (argc - first != 3) {
-        fprintf(stderr, "Usage: inserter [-f] <file-or-directory> <parent_inode> <image>\n");
+        fprintf(stderr, "Usage: inserter [-f] <file-or-dir> <parent_id_or_path> <image>\n");
         return 2;
     }
-    char *end;
-    errno = 0;
-    unsigned long parent = strtoul(argv[first + 1], &end, 10);
-    if (errno || *end || parent < 1 || parent > INODES_PER_GROUP * GROUPS_COUNT) return 2;
     FILE *image = fopen(argv[first + 2], "r+b");
     if (!image) { perror("inserter: open image"); return 1; }
     bool valid = fread(storage, 1, sizeof(storage), image) == sizeof(storage) &&
-        fgetc(image) == EOF && !ferror(image);
-    if (!valid) { fclose(image); fprintf(stderr, "inserter: image must be exactly 4 MiB\n"); return 1; }
-    initialize_filesystem_ext2();
-    char *path = strdup(argv[first]);
-    if (!path) { fclose(image); return 1; }
-    size_t length = strlen(path);
-    while (length > 1 && path[length - 1] == '/') path[--length] = 0;
-    char *name = strrchr(path, '/');
-    name = name ? name + 1 : path;
-    bool success = filesystem_ext2_is_ready() && insert(path, (uint32_t)parent, name);
-    free(path);
-    /* Failed operations only touched the memory copy, including refused mounts. */
-    if (success) {
-        success = fseek(image, 0, SEEK_SET) == 0 &&
-            fwrite(storage, 1, sizeof(storage), image) == sizeof(storage) && fflush(image) == 0;
+                 fgetc(image) == EOF && !ferror(image);
+    if (!valid) {
+        fclose(image);
+        fprintf(stderr, "inserter: image must be exactly 64 MiB (MariFS)\n");
+        return 1;
     }
-    if (fclose(image) != 0) success = false;
-    puts(success ? "Write success; contents verified" : "Insertion failed");
-    return success ? 0 : 1;
+    marifs_initialize();
+    uint32_t parent = MARIFS_ROOT_ID;
+    bool ok = marifs_is_ready() && ensure_dir_path(argv[first + 1], &parent);
+    if (ok) {
+        char *path = strdup(argv[first]);
+        size_t len = strlen(path);
+        while (len > 1 && path[len - 1] == '/') path[--len] = '\0';
+        char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        ok = insert_path(path, parent, name);
+        free(path);
+    }
+    if (ok) {
+        ok = fseek(image, 0, SEEK_SET) == 0 &&
+             fwrite(storage, 1, sizeof(storage), image) == sizeof(storage) &&
+             fflush(image) == 0;
+    }
+    if (fclose(image) != 0) ok = false;
+    puts(ok ? "MariFS write success; contents verified" : "MariFS insertion failed");
+    return ok ? 0 : 1;
 }

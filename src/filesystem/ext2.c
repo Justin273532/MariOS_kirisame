@@ -106,8 +106,10 @@ static bool data_block_allocated(uint32_t block) {
     return local >= metadata_blocks(group) && bit_get(&block_maps[group], local);
 }
 
-static uint32_t allocate_block(void) {
-    for (uint32_t group = 0; group < GROUPS_COUNT; ++group) {
+static uint32_t allocate_block_from(uint32_t start_group) {
+    uint32_t origin = start_group < GROUPS_COUNT ? start_group : 0u;
+    for (uint32_t offset = 0; offset < GROUPS_COUNT; ++offset) {
+        uint32_t group = (origin + offset) % GROUPS_COUNT;
         if (groups.table[group].bg_free_blocks_count == 0) continue;
         uint32_t start = group * BLOCKS_PER_GROUP + metadata_blocks(group);
         uint32_t end = (group + 1) * BLOCKS_PER_GROUP;
@@ -122,6 +124,10 @@ static uint32_t allocate_block(void) {
         }
     }
     return 0;
+}
+
+static uint32_t allocate_block(void) {
+    return allocate_block_from(0);
 }
 
 static bool release_block(uint32_t block) {
@@ -207,7 +213,8 @@ static bool read_inode(uint32_t inode, struct EXT2Inode *node) {
     struct BlockBuffer buffer;
     if (!read_block(table_block, &buffer)) return false;
     memcpy(node, buffer.buf + (local % INODES_PER_TABLE) * INODE_SIZE, INODE_SIZE);
-    return node->i_mode == EXT2_S_IFREG || node->i_mode == EXT2_S_IFDIR;
+    uint16_t type = node->i_mode & 0xF000u;
+    return type == EXT2_S_IFREG || type == EXT2_S_IFDIR;
 }
 
 static bool persist_metadata(void) {
@@ -406,7 +413,7 @@ static bool initialize_directory_block(uint32_t block, uint32_t inode,
 }
 
 static bool valid_directory(uint32_t inode, struct EXT2Inode *node) {
-    return read_inode(inode, node) && node->i_mode == EXT2_S_IFDIR &&
+    return read_inode(inode, node) && (node->i_mode & 0xF000u) == EXT2_S_IFDIR &&
            node->i_size != 0 && node->i_size % BLOCK_SIZE == 0;
 }
 
@@ -414,7 +421,7 @@ static bool scan_directory(uint32_t inode, const struct EXT2Inode *node,
                            const char *name, uint32_t name_length,
                            struct DirectoryLocation *match, bool *found,
                            struct DirectorySlot *slot) {
-    if (node == 0 || node->i_mode != EXT2_S_IFDIR ||
+    if (node == 0 || (node->i_mode & 0xF000u) != EXT2_S_IFDIR ||
         node->i_size == 0 || node->i_size % BLOCK_SIZE != 0)
         return false;
     if (found != 0) *found = false;
@@ -634,7 +641,7 @@ static bool free_inode(uint32_t inode, const struct EXT2Inode *node) {
     struct EXT2Inode empty;
     memset(&empty, 0, sizeof(empty));
     if (!write_inode(inode, &empty) || !release_inode(inode)) return false;
-    if (node->i_mode == EXT2_S_IFDIR) {
+    if ((node->i_mode & 0xF000u) == EXT2_S_IFDIR) {
         uint32_t group = inode_to_bgd(inode);
         if (groups.table[group].bg_used_dirs_count == 0) return false;
         --groups.table[group].bg_used_dirs_count;
@@ -767,7 +774,7 @@ void initialize_filesystem_ext2(void) {
         return;
     }
     struct EXT2Inode root;
-    if (!read_inode(ROOT_INODE, &root) || root.i_mode != EXT2_S_IFDIR) {
+    if (!read_inode(ROOT_INODE, &root) || (root.i_mode & 0xF000u) != EXT2_S_IFDIR) {
         ready = false;
         return;
     }
@@ -788,7 +795,7 @@ int8_t read(struct EXT2DriverRequest request) {
     if (location.entry.file_type != EXT2_FT_REG_FILE) return 1;
     struct EXT2Inode node;
     if (!read_inode(location.entry.inode, &node)) return -1;
-    if (node.i_mode != EXT2_S_IFREG) return 1;
+    if ((node.i_mode & 0xF000u) != EXT2_S_IFREG) return 1;
     if (request.buffer_size < node.i_size) return 2;
     if (node.i_size != 0 && request.buf == 0) return -1;
 
@@ -824,7 +831,7 @@ int8_t read_directory(struct EXT2DriverRequest *request) {
     if (location.entry.file_type != EXT2_FT_DIR) return 1;
     struct EXT2Inode node;
     if (!read_inode(location.entry.inode, &node)) return -1;
-    if (node.i_mode != EXT2_S_IFDIR) return 1;
+    if ((node.i_mode & 0xF000u) != EXT2_S_IFDIR) return 1;
     if (request->buf == 0 || request->buffer_size < sizeof(node)) return -1;
     memcpy(request->buf, &node, sizeof(node));
     return 0;
@@ -939,7 +946,7 @@ static int8_t delete_request(struct EXT2DriverRequest request) {
     if (!found) return 1;
     struct EXT2Inode node;
     if (!read_inode(location.entry.inode, &node)) return -1;
-    bool is_directory = node.i_mode == EXT2_S_IFDIR;
+    bool is_directory = (node.i_mode & 0xF000u) == EXT2_S_IFDIR;
     if (is_directory != request.is_directory ||
         (is_directory ? location.entry.file_type != EXT2_FT_DIR :
                         location.entry.file_type != EXT2_FT_REG_FILE))
@@ -993,7 +1000,6 @@ void init_directory_table(struct EXT2Inode *node, uint32_t inode,
 
 void allocate_node_blocks(void *ptr, struct EXT2Inode *node,
                           uint32_t prefered_bgd) {
-    (void)prefered_bgd;
     if (!ready || node == 0 || (node->i_size != 0 && ptr == 0)) return;
     uint32_t count = data_blocks_for_size(node->i_size);
     if (count > TOTAL_BLOCKS || count >= TRIPLE_END ||
@@ -1003,7 +1009,7 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node,
         if (node->i_block[index] != 0) return;
     uint32_t copied = 0;
     for (uint32_t index = 0; index < count; ++index) {
-        uint32_t block = allocate_block();
+        uint32_t block = allocate_block_from(prefered_bgd);
         if (block == 0 || !append_data_block(node, index, block)) {
             ready = false;
             return;
@@ -1166,7 +1172,7 @@ int8_t ext2_move(struct EXT2DriverRequest source, uint32_t destination_parent,
     struct DirectorySlot slot = {0};
     if (!scan_directory(destination_parent, &destination, name, name_len, 0, &found, &slot)) return -1;
     if (found) return 2;
-    if (node.i_mode == EXT2_S_IFDIR) {
+    if ((node.i_mode & 0xF000u) == EXT2_S_IFDIR) {
         uint32_t ancestor = destination_parent;
         for (uint32_t depth = 0;; ++depth) {
             if (ancestor == inode || depth >= TOTAL_INODES) return -1;
@@ -1197,7 +1203,7 @@ int8_t ext2_move(struct EXT2DriverRequest source, uint32_t destination_parent,
         ready = false;
         return -1;
     }
-    if (node.i_mode == EXT2_S_IFDIR && source.parent_inode != destination_parent) {
+    if ((node.i_mode & 0xF000u) == EXT2_S_IFDIR && source.parent_inode != destination_parent) {
         struct BlockBuffer buffer;
         if (!read_block(node.i_block[0], &buffer)) return -1;
         struct EXT2DirectoryEntry dotdot;

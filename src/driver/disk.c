@@ -1,14 +1,32 @@
 #include "header/driver/disk.h"
 #include "header/cpu/portio.h"
 
-#define ATA_DATA 0x1F0
-#define ATA_STATUS 0x1F7
-#define ATA_CONTROL 0x3F6
-#define ATA_POLL_LIMIT 1000000u
+#define ATA_PRIMARY_BASE   0x1F0
+#define ATA_PRIMARY_CTRL   0x3F6
+#define ATA_SECONDARY_BASE 0x170
+#define ATA_SECONDARY_CTRL 0x376
+#define ATA_POLL_LIMIT     1000000u
 
 static bool last_error;
-static uint32_t device_sectors[2];
+static uint32_t device_sectors[3];
 static uint8_t active_device;
+static uint16_t active_base = ATA_PRIMARY_BASE;
+static uint16_t active_ctrl = ATA_PRIMARY_CTRL;
+static uint8_t active_slave;
+
+#define ATA_DATA    active_base
+#define ATA_STATUS  ((uint16_t)(active_base + 7))
+#define ATA_CONTROL active_ctrl
+
+static uint32_t disk_irq_save(void) {
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void disk_irq_restore(uint32_t flags) {
+    __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+}
 
 bool disk_has_error(void) { return last_error; }
 
@@ -50,11 +68,11 @@ static bool wait_status(bool data, bool check_error) {
 }
 
 static bool select_device(uint32_t lba) {
-    /* Polling driver: suppress device IRQs, select primary master. */
+    /* Polling driver: suppress device IRQs, select target drive. */
     out(ATA_CONTROL, 2);
     if (!wait_status(false, false))
         return false;
-    out(0x1F6, 0xE0 | (active_device << 4) | ((lba >> 24) & 0x0F));
+    out((uint16_t)(active_base + 6), 0xE0 | (active_slave << 4) | ((lba >> 24) & 0x0F));
     settle();
     if (!wait_status(false, false))
         return false;
@@ -63,14 +81,14 @@ static bool select_device(uint32_t lba) {
 
 /* IDENTIFY words 60/61 give the LBA28 sector count. Checking the whole range
  * before READ/WRITE prevents a crossing request from changing its valid prefix.
- * This fixed primary-master driver does not support hot swapping devices. */
+ * This fixed driver does not support hot swapping devices. */
 static bool identify_capacity(void) {
     if (device_sectors[active_device] != 0) return true;
     if (!select_device(0)) return false;
-    out(0x1F2, 0);
-    out(0x1F3, 0);
-    out(0x1F4, 0);
-    out(0x1F5, 0);
+    out((uint16_t)(active_base + 2), 0);
+    out((uint16_t)(active_base + 3), 0);
+    out((uint16_t)(active_base + 4), 0);
+    out((uint16_t)(active_base + 5), 0);
     out(ATA_STATUS, 0xEC);
     settle();
     if (!wait_status(true, true)) return false;
@@ -105,11 +123,11 @@ static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command)
         return false;
     }
     if (!select_device(lba)) return false;
-    out(0x1F1, 0);
-    out(0x1F2, count);
-    out(0x1F3, (uint8_t)lba);
-    out(0x1F4, (uint8_t)(lba >> 8));
-    out(0x1F5, (uint8_t)(lba >> 16));
+    out((uint16_t)(active_base + 1), 0);
+    out((uint16_t)(active_base + 2), count);
+    out((uint16_t)(active_base + 3), (uint8_t)lba);
+    out((uint16_t)(active_base + 4), (uint8_t)(lba >> 8));
+    out((uint16_t)(active_base + 5), (uint8_t)(lba >> 16));
     out(ATA_STATUS, command);
     settle();
     return true;
@@ -119,14 +137,12 @@ static void device_read(void *ptr, uint32_t lba, uint8_t count) {
     if (!begin(ptr, lba, count, 0x20))
         return;
     uint8_t *bytes = ptr;
+    uint16_t port = ATA_DATA;
     for (uint32_t sector = 0; sector < count; ++sector) {
         if (!wait_status(true, true))
             return;
-        for (uint32_t word = 0; word < HALF_BLOCK_SIZE; ++word) {
-            uint16_t value = in16(ATA_DATA);
-            *bytes++ = (uint8_t)value;
-            *bytes++ = (uint8_t)(value >> 8);
-        }
+        uint32_t words = HALF_BLOCK_SIZE;
+        __asm__ volatile("cld; rep insw" : "+D"(bytes), "+c"(words) : "d"(port) : "memory");
         settle();
     }
     (void)wait_status(false, true);
@@ -153,25 +169,63 @@ static void device_write(const void *ptr, uint32_t lba, uint8_t count) {
     (void)wait_status(false, true);
 }
 
-/* A separate primary-slave device backs swap; filesystem LBAs stay on master. */
+static void bind_device(uint8_t slot) {
+    active_device = slot;
+    if (slot == 2) {
+        active_base = ATA_SECONDARY_BASE;
+        active_ctrl = ATA_SECONDARY_CTRL;
+        active_slave = 1;
+    } else {
+        active_base = ATA_PRIMARY_BASE;
+        active_ctrl = ATA_PRIMARY_CTRL;
+        active_slave = slot;
+    }
+}
+
+/* Primary-master: filesystem; primary-slave: swap; secondary-slave: raw WAD. */
 void read_blocks(void *ptr, uint32_t lba, uint8_t count) {
-    active_device = 0;
+    uint32_t flags = disk_irq_save();
+    bind_device(0);
     device_read(ptr, lba, count);
+    disk_irq_restore(flags);
 }
 void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
-    active_device = 0;
+    uint32_t flags = disk_irq_save();
+    bind_device(0);
     device_write(ptr, lba, count);
+    disk_irq_restore(flags);
 }
 void read_swap_blocks(void *ptr, uint32_t lba, uint8_t count) {
-    active_device = 1;
+    uint32_t flags = disk_irq_save();
+    bind_device(1);
     device_read(ptr, lba, count);
+    disk_irq_restore(flags);
 }
 void write_swap_blocks(const void *ptr, uint32_t lba, uint8_t count) {
-    active_device = 1;
+    uint32_t flags = disk_irq_save();
+    bind_device(1);
     device_write(ptr, lba, count);
+    disk_irq_restore(flags);
 }
 uint32_t disk_swap_capacity(void) {
-    active_device = 1;
+    uint32_t flags = disk_irq_save();
+    bind_device(1);
     last_error = false;
-    return identify_capacity() ? device_sectors[1] : 0;
+    uint32_t result = identify_capacity() ? device_sectors[1] : 0;
+    disk_irq_restore(flags);
+    return result;
+}
+uint32_t disk_wad_capacity(void) {
+    uint32_t flags = disk_irq_save();
+    bind_device(2);
+    last_error = false;
+    uint32_t result = identify_capacity() ? device_sectors[2] : 0;
+    disk_irq_restore(flags);
+    return result;
+}
+void read_wad_blocks(void *ptr, uint32_t lba, uint8_t count) {
+    uint32_t flags = disk_irq_save();
+    bind_device(2);
+    device_read(ptr, lba, count);
+    disk_irq_restore(flags);
 }
