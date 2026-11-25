@@ -240,6 +240,11 @@ static bool allocate_zero_block(uint32_t *block) {
     return write_block(*block, &buffer);
 }
 
+/*
+ * Attaches `data_block` at logical block `index` inside a single-, double-, or
+ * triple-indirect pointer tree (`depth` 1..3). Allocates and zeroes intermediate
+ * pointer blocks on demand, writes the leaf pointer slot, and updates `i_blocks`.
+ */
 static bool append_indirect(struct EXT2Inode *node, uint32_t index,
                             uint32_t depth, uint32_t data_block) {
     uint32_t indices[3];
@@ -304,6 +309,11 @@ static bool append_data_block(struct EXT2Inode *node, uint32_t index, uint32_t b
     return false;
 }
 
+/*
+ * Walks an EXT2 indirect pointer tree of `depth` (1=single, 2=double, 3=triple)
+ * from `root` to translate a relative logical block `index` into its allocated
+ * physical block number, validating every hop against the block bitmap.
+ */
 static bool resolve_indirect(uint32_t root, uint32_t depth,
                              uint32_t index, uint32_t *result) {
     uint32_t pointer_block = root;
@@ -417,6 +427,12 @@ static bool valid_directory(uint32_t inode, struct EXT2Inode *node) {
            node->i_size != 0 && node->i_size % BLOCK_SIZE == 0;
 }
 
+/*
+ * Traverses every block of a directory inode while verifying structural integrity
+ * (`.` at offset 0, `..` at offset 12, aligned `rec_len`, valid names). Can
+ * simultaneously search for an existing `name` (`match`) and locate the first
+ * reusable or splittable free slot (`slot`) big enough for insertion.
+ */
 static bool scan_directory(uint32_t inode, const struct EXT2Inode *node,
                            const char *name, uint32_t name_length,
                            struct DirectoryLocation *match, bool *found,
@@ -503,6 +519,11 @@ static bool scan_directory(uint32_t inode, const struct EXT2Inode *node,
     return dot_seen && dotdot_seen;
 }
 
+/*
+ * Inserts a new directory entry into `parent`. Either splits/reuses an existing
+ * free slot found by `scan_directory` (emitting a trailing free record if >=12 B
+ * remain) or allocates and appends a brand-new 512-byte directory block.
+ */
 static bool insert_directory_entry(struct EXT2Inode *parent,
                                    uint32_t parent_inode,
                                    struct DirectorySlot *slot,
@@ -542,6 +563,11 @@ static bool insert_directory_entry(struct EXT2Inode *parent,
     return write_block(slot->block, &buffer);
 }
 
+/*
+ * Unlinks a directory entry at `location`. When the preceding entry is not `.`
+ * or `..`, absorbs the removed record's `rec_len` into the previous entry and
+ * zeroes the freed bytes; otherwise marks the slot's inode 0 so it stays reusable.
+ */
 static bool remove_directory_entry(const struct DirectoryLocation *location) {
     struct BlockBuffer buffer;
     if (!read_block(location->block, &buffer)) return false;
@@ -590,6 +616,11 @@ bool is_directory_empty(uint32_t inode) {
     return true;
 }
 
+/*
+ * Recursively frees all leaf data blocks and intermediate pointer blocks under
+ * an indirect root (`depth` 1..3) covering `data_count` logical blocks, then
+ * releases the root pointer block itself back to the group block bitmap.
+ */
 static bool free_indirect_tree(uint32_t root, uint32_t depth,
                                uint32_t data_count) {
     if (root == 0 || depth == 0 || depth > 3) return false;
@@ -837,6 +868,12 @@ int8_t read_directory(struct EXT2DriverRequest *request) {
     return 0;
 }
 
+/*
+ * Creates a new regular file or directory in EXT2. Scans the parent directory
+ * for name collisions and a reusable slot, verifies free inode/block capacity
+ * (including indirect pointer overhead), writes all data or `.`/`..` blocks,
+ * links the entry into the parent, and flushes bitmaps, groups, and superblock.
+ */
 static int8_t write_request(struct EXT2DriverRequest *request) {
     if (!ready || request == 0 ||
         !valid_name(request->name, request->name_len, false))
@@ -1153,6 +1190,12 @@ int8_t ext2_list(uint32_t parent, uint32_t index, struct EXT2DirectoryItem *item
     return 1;
 }
 
+/*
+ * Moves or renames an EXT2 file or directory by relinking directory records
+ * without copying data blocks. Guards against destination name collisions and
+ * directory subtree cycles, inserts the new record, removes the old one, and
+ * updates `..` when moving a directory across parents.
+ */
 int8_t ext2_move(struct EXT2DriverRequest source, uint32_t destination_parent,
                  const char *name, uint8_t name_len) {
     if (!ready || !valid_name(source.name, source.name_len, false) ||

@@ -5,6 +5,12 @@ static void format_two(char *dst, uint8_t value) {
     dst[1] = (char)('0' + (value % 10u));
 }
 
+/*
+ * Live CMOS clock daemon (`clock` / `clock --bg`). Polls `SYS_GET_TIME` in a
+ * cooperative yield loop and paints `HH:MM:SS` onto the bottom-right terminal
+ * overlay (row `0xFF`, col 72) via `SYS_PUTS_AT`; foreground runs listen for
+ * Q/Esc to erase the overlay and exit cleanly.
+ */
 int main(int argc, char **argv) {
     bool background_mode = false;
     for (int i = 1; i < argc; ++i) {

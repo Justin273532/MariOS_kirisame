@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate MariOS_kirisame 640x480 RGB565 wallpapers:
   - bin/marisa.bg : default wallpaper from assets/marisa.jpg (Marisa Kirisame starry night)
-  - bin/waifu2.bg : second wallpaper from mascot.jpg
+  - bin/waifu2.bg : second wallpaper from assets/mascot.jpg
 """
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance
@@ -27,6 +27,12 @@ def rgb888_to_rgb565_bytes(img: Image.Image) -> bytes:
 
 
 def build_wallpaper(src_path: Path, dst_path: Path, crop_bias: float, left_alpha: int, right_alpha: int) -> None:
+    """Center-crop and resize a source image into a 640x480 RGB565 MariOS wallpaper.
+
+    Applies a subtle color/contrast boost and a horizontal dark gradient scrim
+    (darker on the left for readable shell text, clearer on the right for artwork)
+    before saving raw little-endian RGB565 pixels for `vbe_load_wallpaper_from_fs`.
+    """
     src = Image.open(src_path).convert("RGB")
     sw, sh = src.size
     target_ratio = W / H
@@ -62,7 +68,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     marisa_src = ROOT / "assets" / "marisa.jpg"
-    mascot_src = ROOT / "mascot.jpg"
+    mascot_src = ROOT / "assets" / "mascot.jpg"
     if not marisa_src.is_file():
         raise SystemExit(f"Missing default Marisa wallpaper source: {marisa_src}")
     if not mascot_src.is_file():
@@ -70,7 +76,7 @@ def main() -> None:
 
     # Default wallpaper (/marisa.bg): Marisa Kirisame starry night (already dark & atmospheric!)
     build_wallpaper(marisa_src, out_dir / "marisa.bg", crop_bias=0.48, left_alpha=115, right_alpha=45)
-    # Second wallpaper (/waifu2.bg): mascot.jpg
+    # Second wallpaper (/waifu2.bg): assets/mascot.jpg
     build_wallpaper(mascot_src, out_dir / "waifu2.bg", crop_bias=0.62, left_alpha=165, right_alpha=88)
 
 

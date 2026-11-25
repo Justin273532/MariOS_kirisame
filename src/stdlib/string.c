@@ -4,6 +4,11 @@
 
 typedef uint32_t __attribute__((may_alias, aligned(1))) unaligned_u32;
 
+/*
+ * Fills `n` bytes starting at `s` with byte value `c`.
+ * Broadcasts the byte across a 32-bit word (`c * 0x01010101`) and uses x86
+ * `rep stosl` to write 4 bytes at a time, then `rep stosb` for the final 0..3 bytes.
+ */
 void* memset(void *s, int c, size_t n) {
     uint8_t byte = (uint8_t)c;
     uint32_t fill = (uint32_t)byte * 0x01010101u;
@@ -22,6 +27,11 @@ void* memset(void *s, int c, size_t n) {
     return s;
 }
 
+/*
+ * Copies `n` non-overlapping bytes from `src` to `dest`.
+ * Uses forward x86 string instructions (`cld; rep movsl` for 32-bit words, then
+ * `rep movsb` for trailing bytes) to keep framebuffer and I/O copies fast.
+ */
 void* memcpy(void* restrict dest, const void* restrict src, size_t n) {
     uint32_t dwords = (uint32_t)(n >> 2);
     uint32_t rem    = (uint32_t)(n & 3u);
@@ -52,6 +62,11 @@ int memcmp(const void *s1, const void *s2, size_t n) {
     return 0;
 }
 
+/*
+ * Copies `n` bytes from `src` to `dest` safely even when both regions overlap.
+ * Takes the fast forward `rep movsl`/`rep movsb` path when `dest` does not lie
+ * inside `[src, src+n)`, and walks backward in 4-byte then 1-byte steps otherwise.
+ */
 void *memmove(void *dest, const void *src, size_t n) {
     uint8_t *dstbuf       = (uint8_t*) dest;
     const uint8_t *srcbuf = (const uint8_t*) src;

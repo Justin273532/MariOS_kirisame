@@ -2,8 +2,10 @@ bits 32
 section .text
 global process_context_switch
 
-; __attribute__((noreturn)) void process_context_switch(struct Context ctx)
-; cdecl passes ctx by value starting at [esp + 4].
+; Resumes a Ring-3 user process from a `struct Context` passed by value on the
+; kernel stack ([esp + 4]). Builds a 5-dword hardware IRET frame (SS, user ESP,
+; EFLAGS, user CS 0x1B, EIP), reloads GS/FS/ES and general-purpose registers,
+; pops user EAX and DS last, and runs `iret` to switch back to user mode.
 ; Offsets (verified by _Static_assert in scheduler.c):
 ;   +0  edi      +4  esi      +8  ebp      +12 esp (user)
 ;   +16 ebx      +20 edx      +24 ecx      +28 eax

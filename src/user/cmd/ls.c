@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Lists directory contents in MariFS for the current working directory or an
+ * optional target path. Supports `-l` for long output showing type (`DIR`/`FILE`)
+ * and byte size, color-coding directories in blue with a trailing `/`.
+ */
 int main(int argc, char **argv) {
     uint32_t cwd = (uint32_t)user_syscall(SYS_GET_CWD, 0, 0, 0);
     uint32_t dir_id = cwd;

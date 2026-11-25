@@ -15,6 +15,12 @@ static uint8_t bcd_to_binary(uint8_t value) {
     return (uint8_t)(((value >> 4) * 10u) + (value & 0x0Fu));
 }
 
+/*
+ * Reads the current wall-clock date and time from the x86 CMOS Real-Time Clock
+ * (ports 0x70/0x71). Spins past Update-In-Progress and repeats until two
+ * consecutive snapshots match to prevent rollover tearing, then converts BCD
+ * and 12-hour AM/PM fields (based on Status Register B) into 24-hour binary.
+ */
 void cmos_read_time(struct CMOSTime *time) {
     if (!time) return;
 

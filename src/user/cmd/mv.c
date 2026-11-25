@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Moves or renames a file or directory in MariFS via `SYS_MOVE`. If the
+ * destination already exists as a directory, preserves the source basename
+ * inside it; otherwise resolves the destination's parent directory and new name.
+ */
 int main(int argc, char **argv) {
     if (argc != 3) {
         u_puts_color("usage: mv <source> <destination>\n", U_COLOR_RED);

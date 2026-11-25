@@ -15,6 +15,11 @@ static int copy_file_by_id(uint32_t src_inode, uint32_t src_size, uint32_t dst_p
     return rc == 0 ? 0 : -1;
 }
 
+/*
+ * Recursively duplicates a directory subtree in MariFS (`cp -r`). Creates the
+ * destination folder, enumerates every child via `u_fs_list`, and copies nested
+ * subdirectories or files down to a maximum nesting depth of 32.
+ */
 static int copy_dir_recursive(uint32_t src_dir, uint32_t dst_parent, const char *dst_name, uint32_t depth) {
     if (depth > 32u) return -1;
     struct MariFSRequest mk = {

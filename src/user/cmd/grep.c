@@ -4,6 +4,12 @@
  *  Compact POSIX-style Regex Engine (Book 3.4.2.2 Bonus)
  *  Supports: ^ $ . * + ? [abc] [a-z] [^...] \escape
  * ============================================================================ */
+/*
+ * Evaluates a bracketed regex character class (`[abc]`, `[a-z]`, or negated
+ * `[^...]`) against character `ch`. Scans up to the closing `]` (expanding ASCII
+ * ranges like `a-z`), outputs the consumed pattern length in `*pat_advance`, and
+ * returns whether `ch` matches the class.
+ */
 static bool match_char_class(const char *pat, uint32_t *pat_advance, char ch) {
     bool negate = false;
     uint32_t i = 1; /* skip '[' */
@@ -39,6 +45,12 @@ static bool match_atom(const char *pat, uint32_t *adv, char ch) {
 #define REGEX_MAX_DEPTH  128u
 #define REGEX_STEP_BUDGET 50000u
 
+/*
+ * Recursive backtracking regex matcher for `grep` starting at the current
+ * positions of `pat` and `text`. Supports `$` end anchors, escapes, `.`, `[...]`
+ * classes, and `*`/`+`/`?` quantifiers while enforcing a recursion depth limit
+ * (128) and step budget (50,000) to prevent catastrophic backtracking stalls.
+ */
 static bool match_here(const char *pat, const char *text, uint32_t depth, uint32_t *budget) {
     if (depth >= REGEX_MAX_DEPTH || *budget == 0) return false;
     (*budget)--;

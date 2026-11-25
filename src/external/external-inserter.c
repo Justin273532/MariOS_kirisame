@@ -28,6 +28,11 @@ void write_blocks(const void *ptr, uint32_t lba, uint8_t count) {
 
 bool disk_has_error(void) { return io_error; }
 
+/*
+ * Resolves a target destination inside the mounted MariFS image, accepting either
+ * a numeric parent entry ID or an absolute path like `/bin`. Walks path segments
+ * and creates any missing intermediate directories automatically (`mkdir -p`).
+ */
 static bool ensure_dir_path(const char *dir_path, uint32_t *out_parent) {
     uint32_t cur = MARIFS_ROOT_ID;
     if (!dir_path || !dir_path[0] || strcmp(dir_path, "/") == 0 || strcmp(dir_path, "1") == 0) {
@@ -78,6 +83,12 @@ static bool ensure_dir_path(const char *dir_path, uint32_t *out_parent) {
     return true;
 }
 
+/*
+ * Recursively imports a host regular file or directory tree into the in-memory
+ * 64 MiB MariFS disk image. Supports `-f` replacement of existing files, writes
+ * file contents via `marifs_write`, and immediately reads them back to verify
+ * byte-for-byte integrity before flushing the image to disk.
+ */
 static bool insert_path(const char *path, uint32_t parent, const char *name) {
     struct stat st;
     size_t len = strlen(name);

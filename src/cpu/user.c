@@ -3,6 +3,12 @@
 #include "header/process/process.h"
 #include "header/scheduler/scheduler.h"
 
+/*
+ * Transitions the system from kernel initialization into interactive user space.
+ * Enables disk swap when a swap drive is attached, spawns the initial `/shell`
+ * Ring-3 process from MariFS, starts the preemptive PIT scheduler, and performs
+ * the first context switch into user mode (never returning on success).
+ */
 bool user_launch_shell(void) {
     (void)paging_enable_swap();
     struct MariFSRequest request = {

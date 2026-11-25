@@ -212,6 +212,12 @@ void kfree(void *ptr) {
     kheap_irq_restore(flags);
 }
 
+/*
+ * Resizes an existing kernel heap allocation with IRQs disabled. Handles NULL
+ * and zero-size calls like standard `realloc`, keeps the block in place if it
+ * already fits `new_size`, or allocates a larger block, copies the old payload,
+ * and frees the original block.
+ */
 void *krealloc(void *ptr, size_t new_size) {
     if (!ptr) return kmalloc(new_size);
     if (new_size == 0) {

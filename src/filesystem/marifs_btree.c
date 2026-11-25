@@ -171,6 +171,12 @@ static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNo
     return res;
 }
 
+/*
+ * Inserts a `(key, value)` pair into the Order-8 B+ Tree, supporting duplicate
+ * keys (needed when multiple files share a name across directories). Creates the
+ * initial root leaf on an empty tree, delegates insertion to `insert_recursive`,
+ * and allocates a new root one level higher whenever the root splits.
+ */
 bool bptree_insert(struct BPTree *tree, uint64_t key, uint32_t value) {
     if (!tree) return false;
     if (!tree->root) {
@@ -198,6 +204,12 @@ bool bptree_insert(struct BPTree *tree, uint64_t key, uint32_t value) {
     return true;
 }
 
+/*
+ * Deletes an exact `(key, value)` entry from the B+ Tree. Descends to the
+ * leftmost matching leaf via `find_leaf`, scans forward across linked `next_leaf`
+ * nodes for the matching value, compacts the leaf array, and frees the root if
+ * the tree becomes completely empty.
+ */
 bool bptree_remove(struct BPTree *tree, uint64_t key, uint32_t value) {
     if (!tree || !tree->root) return false;
     uint32_t hops = 0;
@@ -246,6 +258,12 @@ bool bptree_find_one(struct BPTree *tree, uint64_t key, uint32_t *out_value) {
     return false;
 }
 
+/*
+ * Collects up to `max_values` values whose keys fall in `[key_lo, key_hi]`.
+ * Jumps straight to the first candidate leaf via `find_leaf` in O(log N) hops,
+ * then streams sequentially along the linked leaf chain (`next_leaf`) until keys
+ * exceed `key_hi`—the core speedup behind MariFS lookups and `find`.
+ */
 uint32_t bptree_find_range(struct BPTree *tree, uint64_t key_lo, uint64_t key_hi,
                            uint32_t *out_values, uint32_t max_values) {
     if (!tree || !tree->root || !out_values || !max_values) return 0;

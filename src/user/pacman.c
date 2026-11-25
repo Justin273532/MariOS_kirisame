@@ -594,6 +594,12 @@ static bool same_wall(int32_t tx, int32_t ty) {
     return is_wall_char(maze[ty][tx]);
 }
 
+/*
+ * Renders the 39x21 Google Doodle Pac-Man maze onto the 320x200 framebuffer.
+ * Auto-tiles neon double walls by checking orthogonal and diagonal neighbors
+ * (rounding outer corners and filling inner junctions), draws the pink ghost
+ * gate, and paints regular plus blinking power pellets.
+ */
 static void draw_maze(bool flash_white) {
     for (int32_t ty = 0; ty < MAZE_H; ++ty) {
         for (int32_t tx = 0; tx < MAZE_W; ++tx) {
@@ -759,6 +765,12 @@ static void trigger_frightened(void) {
     }
 }
 
+/*
+ * Advances Pac-Man using a fixed-point speed accumulator (1/256 px per frame).
+ * Allows instant mid-tile 180-degree reversals, turns onto `want_dir` at tile
+ * boundaries, wraps through the row-10 warp tunnel, and handles pellet eating,
+ * power-pellet frightened triggers, bonus fruit spawns, and level completion.
+ */
 static void update_pacman(void) {
     /* Speed in 1/256 px per frame: level 1 = 230 (~0.90 px/frame), scales up to 270 */
     uint16_t speed = (uint16_t)(230u + (level > 5 ? 40u : (uint16_t)(level - 1u) * 10u));
@@ -848,6 +860,12 @@ static void update_pacman(void) {
     }
 }
 
+/*
+ * Computes each ghost's authentic Namco/Google target tile: eyes-only ghosts
+ * head straight to the house door, scatter waves send ghosts to their home
+ * corners (unless Blinky enters Cruise Elroy mode), and chase mode uses Blinky's
+ * direct pursuit, Pinky's 4-tile ambush, Inky's flank vector, and Clyde's shy retreat.
+ */
 static void choose_ghost_target(const struct Ghost *g, int32_t *out_tx, int32_t *out_ty) {
     if (g->mode == GM_EATEN) {
         *out_tx = HOUSE_EXIT_TX;
@@ -898,6 +916,12 @@ static void choose_ghost_target(const struct Ghost *g, int32_t *out_tx, int32_t 
     }
 }
 
+/*
+ * Picks the next direction for ghost `g` at tile intersection `(tx, ty)` without
+ * reversing 180 degrees. Frightened ghosts choose randomly among legal exits;
+ * active and eaten ghosts minimize squared Euclidean distance to their target
+ * tile using classic UP > LEFT > DOWN > RIGHT tie-breaking priority.
+ */
 static uint8_t pick_ghost_dir(const struct Ghost *g, int32_t tx, int32_t ty) {
     uint8_t opp = (g->dir < 4) ? DIR_OPP[g->dir] : DIR_NONE;
 
@@ -937,6 +961,12 @@ static uint8_t pick_ghost_dir(const struct Ghost *g, int32_t tx, int32_t ty) {
     return best_dir;
 }
 
+/*
+ * Steps one ghost's finite-state machine (`HOUSE`, `EXITING`, `ENTERING`,
+ * `ACTIVE`, `FRIGHTENED`, `EATEN`). Handles pen bobbing, exit/re-entry homing,
+ * mode- and level-dependent fixed-point speeds (including Cruise Elroy and warp
+ * tunnel slowdown), intersection steering, and horizontal wrap-around.
+ */
 static void update_ghost(struct Ghost *g) {
     if (g->mode == GM_HOUSE) {
         /* Bob gently up/down inside Ghost House until release timer hits 0 */

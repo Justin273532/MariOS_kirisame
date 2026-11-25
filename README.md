@@ -1,4 +1,4 @@
-![Credit: 朧月](mascot.jpg)
+![Credit: 朧月](assets/marisa.jpg)
 
 # MariOS_kirisame — IF2130 Operating System
 
@@ -16,7 +16,7 @@
 1. **Display Grafis Pixel & Tema Anime Waifu (Bochs VBE 640×480×32bpp)**
    - Boot langsung ke mode grafis pixel 32-bit TrueColor (`640×480`, 80×28 karakter dengan font IBM VGA 8×16 + taskbar 32px + text cursor emas).
    - **Animasi pembukaan (*Master Spark* radial reveal)** saat boot (tekan tombol apa saja untuk melewati).
-   - **Background Shell Anime Waifu**: default Marisa Kirisame dari `assets/marisa.jpg` (`/marisa.bg`) dan wallpaper kedua dari `mascot.jpg` (`/waifu2.bg`), dapat diganti langsung lewat perintah `waifu 1` / `waifu 2`.
+   - **Background Shell Anime Waifu**: default Marisa Kirisame dari `assets/marisa.jpg` (`/marisa.bg`) dan wallpaper kedua dari `assets/mascot.jpg` (`/waifu2.bg`), dapat diganti langsung lewat perintah `waifu 1` / `waifu 2`.
 2. **Custom Filesystem `MariFS v1` (64 MiB, Non-EXT2 & Non-FAT32) + B+ Tree Indexing**
    - Filesystem extent-based buatan sendiri (`src/filesystem/marifs.c`) dengan metadata lengkap (`name`, `filesize`, `is_present`, `parent_directory`), nested folders, CRUD penuh, dan streaming random-access offset read.
    - **Order-8 B+ Tree Index** (`src/filesystem/marifs_btree.c`) untuk pencarian direktori dan `find` dalam kompleksitas O(log N) (`find -v <nama>`, `fsinfo`).

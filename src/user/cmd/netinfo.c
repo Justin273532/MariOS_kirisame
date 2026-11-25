@@ -6,6 +6,11 @@ static void put_hex2(uint8_t v, uint8_t color) {
     u_puts_len(s, 2u, color);
 }
 
+/*
+ * Queries `SYS_NET_INFO` (polling the RTL8139 RX ring first) and prints NIC
+ * presence, 6-byte hardware MAC address, static IPv4/netmask/gateway settings,
+ * and cumulative Ethernet frame and UDP packet TX/RX counters.
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     struct UserNetInfo ni;

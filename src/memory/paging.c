@@ -107,6 +107,12 @@ static void fifo_remove(int32_t idx) {
     user_pages[idx].fifo_next = -1;
 }
 
+/*
+ * Claims one free 4 KiB physical RAM frame from `page_frame_map` using a
+ * next-fit scan starting at `frame_alloc_hint` (wrapping past the kernel-reserved
+ * zone if needed). Updates the free frame count and returns the frame index, or 0
+ * when physical memory is completely full.
+ */
 static uint32_t reserve_frame(void) {
     if (page_manager_state.free_page_frame_count == 0) return 0;
     uint32_t start = frame_alloc_hint;
@@ -140,6 +146,12 @@ static void release_frame(uint32_t frame) {
     }
 }
 
+/*
+ * Allocates a physically contiguous run of `frame_count` free 4 KiB frames in
+ * `page_frame_map`, marks them used, zeroes the entire region through the
+ * higher-half direct map, and returns its kernel virtual address (used for
+ * kernel heap slabs and DMA/ring buffers).
+ */
 void *paging_alloc_kernel_frames(uint32_t frame_count) {
     if (!frame_count || frame_count > page_manager_state.free_page_frame_count)
         return NULL;
@@ -401,6 +413,12 @@ static uint32_t find_free_user_page_slot(void) {
     return PAGING_MAX_USER_PAGES;
 }
 
+/*
+ * Reclaims a 4 KiB user page table once every PTE inside `dir->table[pd_index]`
+ * has been cleared. Zeroes the parent PDE, returns the page-table frame to the
+ * physical allocator, and reloads CR3 if `dir` is currently active so long-lived
+ * processes do not leak page-table memory.
+ */
 static void maybe_reclaim_empty_page_table(struct PageDirectory *dir, uint32_t pd_index) {
     struct PageTable *table = lookup_table(dir, pd_index);
     if (!table) return;
@@ -465,6 +483,12 @@ bool paging_allocate_user_page_frame(struct PageDirectory *dir, void *virt) {
     return true;
 }
 
+/*
+ * Write-protects a single user page by clearing the hardware WRITABLE bit in its
+ * PTE and setting `readonly = true` in `user_pages` so the restriction survives
+ * swap-out/swap-in cycles (used for MXEF `.text` and `.rodata`), then flushes
+ * the TLB entry when modifying the active address space.
+ */
 bool paging_set_user_page_readonly(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
     if (!dir || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
@@ -500,6 +524,12 @@ bool paging_reserve_user_demand_page(struct PageDirectory *dir, void *virt) {
     return true;
 }
 
+/*
+ * Unmaps one 4 KiB user virtual page from `dir` across all three backing states:
+ * clears DEMAND_ZERO placeholders directly, releases physical RAM frames for
+ * PRESENT pages, or frees disk swap slots for SWAPPED pages. Unlinks the page
+ * from the FIFO queue, flushes the TLB, and reclaims now-empty page tables.
+ */
 bool paging_free_user_page_frame(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
     if (!dir || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
@@ -572,6 +602,12 @@ bool paging_user_buffer_write(void *ptr, uint32_t size) {
     return paging_user_buffer_ex(ptr, size, true);
 }
 
+/*
+ * Validates a NUL-terminated Ring-3 string up to `max_len` bytes before the
+ * kernel reads it. Checks every crossed 4 KiB page in the active page directory
+ * to confirm USER + backed status, stopping kernel faults or reads that cross
+ * into higher-half kernel memory.
+ */
 bool paging_user_cstring(const char *str, uint32_t max_len, uint32_t *out_len) {
     if (!str) return false;
     uint32_t base = (uintptr_t)str;
@@ -707,6 +743,12 @@ struct PageDirectory *paging_create_new_page_directory(void) {
     return NULL;
 }
 
+/*
+ * Destroys a process's page directory during teardown. Switches CR3 back to
+ * `_paging_kernel_page_directory` if `page_dir` is currently loaded, frees every
+ * resident/swapped user page and page table, zeroes the directory slot, and
+ * marks it available for future processes.
+ */
 bool paging_free_page_directory(struct PageDirectory *page_dir) {
     if (!page_dir) return false;
     for (uint32_t i = 0; i < PAGING_DIRECTORY_TABLE_MAX_COUNT; ++i) {

@@ -21,6 +21,12 @@ void DG_Init(void) {
         exit(1);
 }
 
+/*
+ * Presents one rendered 320x200 DOOM frame to the MariOS graphics subsystem.
+ * Whenever DOOM updates its 256-color palette (damage flashes, item pickups,
+ * radiation suit), scales 8-bit RGB channels down to 6-bit VGA DAC values and
+ * pushes them via `SYS_GFX_PALETTE` before blitting `DG_ScreenBuffer`.
+ */
 void DG_DrawFrame(void) {
     if (palette_changed) {
         for (int i = 0; i < 256; ++i) {
@@ -64,6 +70,12 @@ void marios_print_error(const char *msg) {
 /* ============================================================================
  *  2. Full Make+Break PS/2 Keyboard Translation for Real DOOM 1993
  * ============================================================================ */
+/*
+ * Maps MariOS PS/2 scancodes and ASCII characters into DOOM's internal keycodes
+ * (Ctrl=Fire, Space=Use, Shift=Run, Alt=Strafe, arrows, F1-F10, and lowercase
+ * letters). Includes a Set-1 scancode fallback table so key-release events
+ * without an ASCII character still unstick movement and action keys cleanly.
+ */
 static unsigned char translate_marios_key(uint16_t k, uint8_t ch) {
     switch (k) {
         case 0x0001u: return KEY_ESCAPE;

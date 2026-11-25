@@ -24,6 +24,12 @@ void pci_config_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset,
     out32(PCI_CONFIG_DATA, value);
 }
 
+/*
+ * Scans PCI configuration space (buses 0..3, 32 slots, up to 8 functions on
+ * multi-function devices) via ports 0xCF8/0xCFC for a matching Vendor/Device ID.
+ * When found, populates `out_dev` with its bus/slot/func coordinates, BAR0 base
+ * address, and assigned hardware IRQ line.
+ */
 bool pci_find_device(uint16_t vendor_id, uint16_t device_id, struct PCIDevice *out_dev) {
     if (!out_dev) return false;
     out_dev->found = false;

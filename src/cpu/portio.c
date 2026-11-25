@@ -1,5 +1,11 @@
 #include "header/cpu/portio.h"
 
+/*
+ * x86 Port-Mapped I/O primitives (`out`/`in`, `out16`/`in16`, `out32`/`in32`).
+ * Thin inline-assembly wrappers around `outb/inb`, `outw/inw`, and `outl/inl`
+ * used by kernel drivers (PIC, PIT, ATA, VGA/VBE, PS/2, PCI, SB16) to talk to
+ * 8-, 16-, and 32-bit hardware registers on the x86 I/O address bus.
+ */
 void out(uint16_t port, uint8_t data) {
     __asm__ volatile("outb %0, %1" : : "a"(data), "Nd"(port) : "memory");
 }

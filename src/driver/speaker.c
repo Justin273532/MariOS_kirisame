@@ -14,6 +14,12 @@ void speaker_stop(void) {
     speaker_ticks_left = 0;
 }
 
+/*
+ * Drives the legacy PC Speaker at `freq_hz` (20..20000 Hz) by programming PIT
+ * Channel 2 in Mode 3 square-wave generation and enabling speaker gate bits on
+ * port 0x61. Schedules automatic shutoff after `duration_ms` via 100 Hz timer
+ * ticks (or plays continuously when `duration_ms == 0`).
+ */
 void speaker_play_tone(uint32_t freq_hz, uint32_t duration_ms) {
     if (freq_hz < 20u || freq_hz > 20000u) {
         speaker_stop();

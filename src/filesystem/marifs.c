@@ -125,6 +125,12 @@ bool marifs_is_empty_storage(void) {
     return !valid_superblock(&sb);
 }
 
+/*
+ * Formats a blank 64 MiB disk image with a fresh MariFS filesystem. Initializes
+ * the checksummed superblock, marks metadata sectors used in the block bitmap,
+ * creates the root `/` entry (ID 1), flushes the entire entry table in 64-sector
+ * batches, and initializes both in-memory B+ Tree indices.
+ */
 void marifs_create(void) {
     fs_ready = false;
     if (!ensure_entry_cache()) return;
@@ -172,6 +178,12 @@ void marifs_create(void) {
     fs_ready = true;
 }
 
+/*
+ * Mounts MariFS at boot (or inside the host inserter tool). Reads and verifies
+ * the superblock checksum (formatting a clean filesystem if invalid), loads the
+ * block bitmap and full entry table into `entry_cache`, confirms root integrity,
+ * and rebuilds the in-memory name and directory B+ Trees.
+ */
 void marifs_initialize(void) {
     fs_ready = false;
     if (!ensure_entry_cache()) return;
@@ -227,6 +239,12 @@ static bool is_valid_dir(uint32_t id) {
            entry_cache[id].is_present && entry_cache[id].is_directory;
 }
 
+/*
+ * Resolves a single child `name` inside `parent_id` in O(log N) time. Handles
+ * `.` and `..` directly, then queries `dir_btree` with `(parent_id, hash32(name))`
+ * and checks exact name bytes against returned candidates to resolve any hash
+ * collisions cleanly.
+ */
 static uint32_t find_child_entry(uint32_t parent_id, const char *name, uint8_t len) {
     if (!is_valid_dir(parent_id) || !name || !len) return 0;
     if (len == 1 && name[0] == '.') return parent_id;
@@ -264,6 +282,11 @@ static uint32_t alloc_entry_slot(void) {
     return 0;
 }
 
+/*
+ * Rollback helper that clears bitmap bits for direct extents, in-memory indirect
+ * extents, and the indirect table sector itself whenever a write fails mid-way
+ * before the indirect table is committed to disk.
+ */
 static void free_in_memory_extents(struct MariFSEntry *e,
                                    const struct MariFSExtent *ind, uint32_t ind_cnt) {
     for (uint8_t i = 0; i < e->extent_count && i < MARIFS_DIRECT_EXTENTS; ++i) {
@@ -362,6 +385,12 @@ static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed
     return true;
 }
 
+/*
+ * Releases all data blocks belonging to a committed file entry during deletion.
+ * Clears every direct extent in the block bitmap, loads the on-disk indirect
+ * extent sector (if present) to free all overflow extents, and frees the
+ * indirect sector itself.
+ */
 static void free_entry_extents(struct MariFSEntry *e) {
     for (uint8_t i = 0; i < e->extent_count && i < MARIFS_DIRECT_EXTENTS; ++i) {
         for (uint32_t k = 0; k < e->extents[i].block_count; ++k)
@@ -590,6 +619,12 @@ int8_t marifs_write(struct MariFSRequest *request) {
     return 0;
 }
 
+/*
+ * Deletes a file or empty directory from MariFS. Verifies entry type and ensures
+ * directories have no remaining children, unlinks the entry from both B+ Trees,
+ * returns file extents to the block bitmap, clears the entry slot, and flushes
+ * the updated entry sector, bitmap, and superblock to disk.
+ */
 int8_t marifs_delete(struct MariFSRequest request) {
     if (!fs_ready) return -1;
     if (!is_valid_dir(request.parent_inode)) return 3;
@@ -650,6 +685,12 @@ int8_t marifs_lookup(struct MariFSRequest request, struct MariFSDirItem *item) {
     return 0;
 }
 
+/*
+ * Moves or renames a file or directory across MariFS without copying data blocks.
+ * Rejects name collisions and cycles (moving a directory into its own subtree),
+ * commits the updated parent/name to disk (rolling back on I/O error), and
+ * re-indexes the entry under its new keys in both B+ Trees.
+ */
 int8_t marifs_move(struct MariFSRequest source, uint32_t destination_parent,
                    const char *name, uint8_t name_len) {
     if (!fs_ready || !is_valid_dir(source.parent_inode) || !is_valid_dir(destination_parent))
@@ -702,6 +743,12 @@ int8_t marifs_move(struct MariFSRequest source, uint32_t destination_parent,
     return 0;
 }
 
+/*
+ * Searches the entire filesystem for all entries matching `name` in O(log N)
+ * time via `name_btree`. Queries all duplicate values sharing the 64-bit FNV-1a
+ * name hash, filters out hash collisions by comparing exact filename bytes, and
+ * writes matching entry IDs into `out_entry_ids`.
+ */
 uint32_t marifs_btree_find(const char *name, uint8_t name_len,
                            uint32_t *out_entry_ids, uint32_t max_results) {
     if (!fs_ready || !name || !name_len || name_len > MARIFS_MAX_NAME_LEN || !out_entry_ids || !max_results)
@@ -722,6 +769,11 @@ uint32_t marifs_btree_find(const char *name, uint8_t name_len,
     return out_n;
 }
 
+/*
+ * Reconstructs the full absolute path (e.g. `/bin/ls`) for `entry_id` by walking
+ * `parent_directory` links up to `MARIFS_ROOT_ID`. Assembles segments backward
+ * from the end of `out_buf` and shifts the finished NUL-terminated path to index 0.
+ */
 bool marifs_build_path(uint32_t entry_id, char *out_buf, uint32_t buf_size) {
     if (!fs_ready || !out_buf || buf_size < 2u || entry_id < MARIFS_ROOT_ID || entry_id >= MARIFS_MAX_ENTRIES)
         return false;

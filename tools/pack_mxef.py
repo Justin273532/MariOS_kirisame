@@ -19,6 +19,12 @@ def align_up(val: int, align: int) -> int:
 
 
 def pack_elf_to_mxef(elf_path: Path, out_path: Path) -> None:
+    """Convert a 32-bit little-endian ELF executable into MariOS MXEF format.
+
+    Extracts page-aligned `.text` (RX), `.rodata` (R), `.data` (RW), and `.bss`
+    (RW NOBITS) sections, packs file-backed payloads on 2 KiB boundaries, and
+    writes the 144-byte MXEF header so the kernel can enforce hardware R/O pages.
+    """
     data = elf_path.read_bytes()
     if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
         raise SystemExit(f"Not a 32-bit little-endian ELF: {elf_path}")

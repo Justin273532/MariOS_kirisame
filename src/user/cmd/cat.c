@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Concatenates and prints file contents from MariFS (or relays piped stdin when
+ * invoked with no path arguments) using heap-backed `u_fs_read_all` /
+ * `u_read_all_stdin` so arbitrarily sized files and pipelines stream cleanly.
+ */
 int main(int argc, char **argv) {
     uint32_t cwd = (uint32_t)user_syscall(SYS_GET_CWD, 0, 0, 0);
     if (argc < 2) {

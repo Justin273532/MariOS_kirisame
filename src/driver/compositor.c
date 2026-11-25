@@ -41,6 +41,12 @@ void compositor_init(void) {
     prev_mouse_buttons = 0;
 }
 
+/*
+ * Enqueues a GUI input/lifecycle event into a window's 64-slot ring buffer.
+ * Coalesces consecutive identical-button `MOUSE_MOVE` events in place so rapid
+ * cursor motion never overflows the queue, and evicts the oldest entry when full
+ * so critical `CLOSE`, click, and key events are never silently dropped.
+ */
 static void win_push_event(struct CompositorWindow *w, struct UserWinEvent ev) {
     if (!w || !w->used) return;
     /* Coalesce consecutive MOUSE_MOVE events so rapid cursor movement NEVER starves clicks or [X]! */
@@ -117,6 +123,12 @@ static void blend_rect_clipped(int32_t x, int32_t y, int32_t w, int32_t h, uint3
         vbe_blend_rect(x0, y0, x1 - x0, y1 - y0, rgb, alpha);
 }
 
+/*
+ * Renders one decorated GUI window (drop shadow, border, titlebar, `[X]` button,
+ * and client RGB32 buffer) strictly clipped to `[rx0, rx1) x [ry0, ry1)`.
+ * Clipping keeps partial dirty-rect redraws fast and prevents translucent drop
+ * shadows outside the dirty rectangle from being alpha-blended twice.
+ */
 static void draw_window_clipped(uint32_t *back, struct CompositorWindow *w, bool is_focus,
                                 int32_t rx0, int32_t ry0, int32_t rx1, int32_t ry1) {
     int32_t fx = w->x;
@@ -168,6 +180,12 @@ static void draw_window_clipped(uint32_t *back, struct CompositorWindow *w, bool
     }
 }
 
+/*
+ * Composites all active GUI windows bottom-to-top in Z-order onto the VBE
+ * backbuffer inside the dirty rectangle `(rx, ry, rw, rh)`. Takes a fast direct
+ * `memcpy` path when the dirty rect lies entirely inside a window's client area,
+ * and falls back to full clipped chrome + shadow drawing otherwise.
+ */
 void compositor_composite_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
     if (!vbe_is_active() || vbe_is_fullscreen() || z_count == 0 || rw <= 0 || rh <= 0) return;
     uint32_t *back = vbe_get_backbuffer();
@@ -203,6 +221,12 @@ void compositor_composite_on_vbe(void) {
     compositor_composite_rect(0, 0, (int32_t)VBE_WIDTH, (int32_t)VBE_TASKBAR_Y);
 }
 
+/*
+ * Allocates a new compositor window owned by `owner_pid` with an RGB32 backing
+ * buffer from `kheap`. Cascades default screen coordinates when `x` or `y` is
+ * negative, appends the window to the top of Z-order while leaving keyboard
+ * focus on the shell until clicked, and triggers a full desktop redraw.
+ */
 int32_t compositor_create_window(uint32_t owner_pid, int32_t x, int32_t y,
                                  uint32_t w, uint32_t h, const char *title) {
     if (!vbe_is_active() || owner_pid == 0 || w < 32u || h < 32u || w > 560u || h > 400u)
@@ -430,6 +454,12 @@ void compositor_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
     }
 }
 
+/*
+ * Intercepts keyboard events before they reach the terminal shell when GUI
+ * windows exist. Handles `F2`, `Ctrl+Tab`, and `Alt+Tab` to cycle focus
+ * deterministically across Shell and open windows, or forwards key presses to
+ * the currently focused window's event queue (returning true when consumed).
+ */
 bool compositor_handle_key(uint16_t key, uint8_t ch, bool pressed, uint16_t mods) {
     if (!vbe_is_active() || vbe_is_fullscreen() || z_count == 0)
         return false;
