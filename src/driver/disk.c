@@ -36,6 +36,11 @@ static void settle(void) {
 }
 
 /* Do not confuse drive-ready (RDY) with data-request (DRQ). */
+/*
+ * wait_status: Polls ATA status register (0x1F7/0x177) until BSY clears and
+ * DRQ matches `data` (true=ready to transfer 512B sector, false=idle/command done),
+ * aborting on ERR/DF if `check_error` is set.
+ */
 static bool wait_status(bool data, bool check_error) {
     uint8_t status = 0;
     for (uint32_t i = 0; i < ATA_POLL_LIMIT; ++i) {
@@ -82,6 +87,10 @@ static bool select_device(uint32_t lba) {
 /* IDENTIFY words 60/61 give the LBA28 sector count. Checking the whole range
  * before READ/WRITE prevents a crossing request from changing its valid prefix.
  * This fixed driver does not support hot swapping devices. */
+/*
+ * identify_capacity: Sends ATA IDENTIFY (0xEC) to the active drive, reads 256
+ * words of metadata, and caches its total 512-byte LBA28 sector count (words 60..61).
+ */
 static bool identify_capacity(void) {
     if (device_sectors[active_device] != 0) return true;
     if (!select_device(0)) return false;
@@ -110,6 +119,10 @@ static bool identify_capacity(void) {
     return true;
 }
 
+/*
+ * begin: Validates LBA28 bounds, selects the target master/slave drive, writes
+ * sector count + 28-bit LBA to ATA task-file registers, and issues `command` (0x20/0x30).
+ */
 static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command) {
     last_error = false;
     if (!ptr || !count || lba > 0x0FFFFFFFu ||
@@ -133,6 +146,10 @@ static bool begin(const void *ptr, uint32_t lba, uint8_t count, uint8_t command)
     return true;
 }
 
+/*
+ * device_read: Reads `count` 512-byte sectors starting at `lba` using ATA PIO
+ * (`0x20`), polling DRQ per sector and transferring 256 words via `rep insw`.
+ */
 static void device_read(void *ptr, uint32_t lba, uint8_t count) {
     if (!begin(ptr, lba, count, 0x20))
         return;
@@ -148,6 +165,10 @@ static void device_read(void *ptr, uint32_t lba, uint8_t count) {
     (void)wait_status(false, true);
 }
 
+/*
+ * device_write: Writes `count` 512-byte sectors starting at `lba` using ATA PIO
+ * (`0x30`) and issues FLUSH CACHE (`0xE7`) so data is persisted before returning.
+ */
 static void device_write(const void *ptr, uint32_t lba, uint8_t count) {
     if (!begin(ptr, lba, count, 0x30))
         return;

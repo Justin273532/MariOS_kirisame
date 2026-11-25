@@ -18,6 +18,11 @@
 #include "header/scheduler/scheduler.h"
 #include "header/stdlib/string.h"
 
+/*
+ * user_request: Safely copies a `struct MariFSRequest` and its filename string
+ * from user space into kernel buffers after verifying with `paging_user_buffer()`
+ * that every byte lies in valid, mapped Ring-3 memory (prevents kernel-pointer spoofing).
+ */
 static bool user_request(uint32_t address, struct MariFSRequest *request, char name[256]) {
     if (!paging_user_buffer((void *)(uintptr_t)address, sizeof(*request))) return false;
     memcpy(request, (void *)(uintptr_t)address, sizeof(*request));
@@ -28,6 +33,13 @@ static bool user_request(uint32_t address, struct MariFSRequest *request, char n
     return true;
 }
 
+/*
+ * syscall_dispatch: Executes non-blocking INT 0x30 system calls from Ring 3.
+ * Register convention: EAX=service, EBX=arg1 (b), ECX=arg2 (c), EDX=arg3 (d).
+ * Every user-provided pointer is validated with `paging_user_buffer()` before
+ * dereferencing. Covers MariFS CRUD/B+Tree, terminal/VBE/VGA I/O, process exec/
+ * kill/ps/sbrk, SB16 audio, mouse/keyboard, UDP networking, and GUI windows.
+ */
 uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) {
     struct MariFSRequest request;
     char name[256];

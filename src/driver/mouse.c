@@ -144,6 +144,12 @@ static void mouse_apply_state(int32_t nx, int32_t ny, uint8_t buttons) {
         compositor_handle_mouse(nx, ny, buttons);
 }
 
+/*
+ * mouse_init: Initializes the PS/2 auxiliary mouse port, enables IRQ12 in the
+ * 8042 controller config, performs the IntelliMouse (200/100/80) knock sequence
+ * for scroll-wheel support, and upgrades to QEMU/VMware VMMouse absolute mode
+ * (port 0x5658) when available for 1:1 host-guest cursor sync.
+ */
 void mouse_init(void) {
     uint32_t flags;
     __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
@@ -206,6 +212,11 @@ void mouse_init(void) {
     __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
 }
 
+/*
+ * handle_vmmouse_irq: Drains the VMMouse hypervisor event queue via port 0x5658,
+ * scales [0..65535] absolute coordinates onto 640x480 pixels, extracts buttons
+ * and scroll delta, and notifies the VBE cursor + window compositor.
+ */
 static void handle_vmmouse_irq(void) {
     /* Drain dummy PS/2 AUX trigger bytes */
     while ((in(PS2_STATUS_PORT) & 0x21u) == 0x21u)

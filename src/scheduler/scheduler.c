@@ -33,6 +33,13 @@ void scheduler_save_context_to_current_running_pcb(struct Context ctx) {
     }
 }
 
+/*
+ * scheduler_switch_to_next_process: Preemptive Round-Robin dispatcher.
+ * Demotes the currently RUNNING process back to READY, scans `_process_list`
+ * circularly for the next READY process, switches CR3 to its PageDirectory,
+ * and transfers control via `process_context_switch()` (never returns).
+ * If all processes are BLOCKED waiting on IRQs/children, halts CPU until an IRQ fires.
+ */
 __attribute__((noreturn)) void scheduler_switch_to_next_process(void) {
     if (current_process_index >= 0 &&
         current_process_index < (int32_t)PROCESS_COUNT_MAX &&

@@ -278,6 +278,11 @@ bool compositor_poll_event(uint32_t caller_pid, int32_t win_id, struct UserWinEv
     return true;
 }
 
+/*
+ * compositor_handle_mouse: Routes mouse events top-down through Z-ordered GUI
+ * windows—handling titlebar dragging, [X] close button, focus switching (or
+ * returning focus to the shell on desktop click), and client mouse events.
+ */
 void compositor_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
     if (!vbe_is_active() || vbe_is_fullscreen()) return;
     bool left_now = (buttons & 1u) != 0;
