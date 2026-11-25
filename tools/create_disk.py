@@ -1,4 +1,4 @@
-"""Create a new 16 MiB MariFS raw image (or 32M swap) without replacing an existing path."""
+"""Create a new 64 MiB MariFS raw image (or 32M swap) without replacing an existing path."""
 from pathlib import Path
 import os
 import subprocess
