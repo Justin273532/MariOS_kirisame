@@ -197,7 +197,7 @@ run-audio: all
 		$(SWAP_DRIVE) -boot d -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
 
 debug: all
-	@test -f "$(DISK_IMAGE)" || { echo 'Create and populate a 16 MiB MariFS image with: make populate-disk'; exit 1; }
+	@test -f "$(DISK_IMAGE)" || { echo 'Create and populate a 64 MiB MariFS image with: make populate-disk'; exit 1; }
 	qemu-system-i386 -m $(QEMU_MEMORY) -vga std $(QEMU_NET) $(SWAP_DRIVE) -s -S -boot d \
 		-drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -cdrom $(ISO)
 

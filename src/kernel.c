@@ -46,7 +46,7 @@ void kernel_setup(uint32_t multiboot_info) {
 #if KERNEL_TEST_MODE > 0
     kernel_test_run();
 #else
-    /* Initialize custom 16 MiB MariFS + B+ Tree index */
+    /* Initialize custom 64 MiB MariFS + B+ Tree index */
     marifs_initialize();
 
     /* Initialize Bochs VBE 640x480x32bpp pixel display + Marisa Waifu wallpaper & boot animation */
