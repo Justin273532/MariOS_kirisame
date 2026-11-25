@@ -94,6 +94,9 @@ bool paging_reserve_user_demand_page(struct PageDirectory *page_dir, void *virtu
 bool paging_free_user_page_frame(struct PageDirectory *page_dir, void *virtual_addr);
 bool paging_set_user_page_readonly(struct PageDirectory *page_dir, void *virtual_addr);
 bool paging_user_buffer(const void *ptr, uint32_t size);
+bool paging_user_buffer_ex(const void *ptr, uint32_t size, bool require_writable);
+bool paging_user_buffer_write(void *ptr, uint32_t size);
+bool paging_user_cstring(const char *str, uint32_t max_len, uint32_t *out_len);
 bool paging_handle_page_fault(uint32_t address, uint32_t error_code);
 void paging_release_user_pages(void);
 
