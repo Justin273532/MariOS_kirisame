@@ -42,6 +42,9 @@ struct UserPage {
 };
 
 static struct UserPage user_pages[PAGING_MAX_USER_PAGES];
+static uint32_t user_page_high_water = 0;
+static uint32_t user_page_alloc_hint = 0;
+static uint32_t frame_alloc_hint = KERNEL_RESERVED_PAGE_FRAME_COUNT;
 static int32_t fifo_head = -1;
 static int32_t fifo_tail = -1;
 static bool swap_slots[PAGING_SWAP_SLOTS];
@@ -105,10 +108,23 @@ static void fifo_remove(int32_t idx) {
 }
 
 static uint32_t reserve_frame(void) {
-    for (uint32_t i = KERNEL_RESERVED_PAGE_FRAME_COUNT; i < memory_frames; ++i) {
+    if (page_manager_state.free_page_frame_count == 0) return 0;
+    uint32_t start = frame_alloc_hint;
+    if (start < KERNEL_RESERVED_PAGE_FRAME_COUNT || start >= memory_frames)
+        start = KERNEL_RESERVED_PAGE_FRAME_COUNT;
+    for (uint32_t i = start; i < memory_frames; ++i) {
         if (!page_manager_state.page_frame_map[i]) {
             page_manager_state.page_frame_map[i] = true;
             --page_manager_state.free_page_frame_count;
+            frame_alloc_hint = i + 1u;
+            return i;
+        }
+    }
+    for (uint32_t i = KERNEL_RESERVED_PAGE_FRAME_COUNT; i < start; ++i) {
+        if (!page_manager_state.page_frame_map[i]) {
+            page_manager_state.page_frame_map[i] = true;
+            --page_manager_state.free_page_frame_count;
+            frame_alloc_hint = i + 1u;
             return i;
         }
     }
@@ -120,6 +136,7 @@ static void release_frame(uint32_t frame) {
         page_manager_state.page_frame_map[frame]) {
         page_manager_state.page_frame_map[frame] = false;
         ++page_manager_state.free_page_frame_count;
+        if (frame < frame_alloc_hint) frame_alloc_hint = frame;
     }
 }
 
@@ -146,6 +163,11 @@ void *paging_alloc_kernel_frames(uint32_t frame_count) {
     return NULL;
 }
 
+/*
+ * paging_alloc_isa_dma_frames: Allocates `frame_count` physically contiguous
+ * frames strictly below 16 MiB (frame < 4096) and aligned so they never cross
+ * a 64 KiB (16-frame) boundary—a hardware requirement for 8-bit/16-bit ISA DMA (SB16).
+ */
 void *paging_alloc_isa_dma_frames(uint32_t frame_count) {
     /* ISA 24-bit DMA requires phys < 16 MiB (frame < 4096) and must not cross a 64 KiB (16-frame) boundary. */
     if (!frame_count || frame_count > 16u) return NULL;
@@ -185,6 +207,11 @@ static void sync_kernel_mmio_pde_to_all(uint32_t pd_index) {
     }
 }
 
+/*
+ * paging_map_mmio: Maps a physical Memory-Mapped I/O region (e.g., Bochs VBE
+ * linear framebuffer) into the kernel's high MMIO virtual window (0xF0000000+)
+ * with Write-Through enabled, syncing any new PDE to all active page directories.
+ */
 void *paging_map_mmio(uint32_t phys_addr, uint32_t size) {
     if (!size) return NULL;
     uint32_t phys_base = phys_addr & ADDRESS_MASK;
@@ -220,11 +247,20 @@ void *paging_map_mmio(uint32_t phys_addr, uint32_t size) {
     return (void *)(virt_base + offset);
 }
 
+/*
+ * paging_initialize: Sets up the physical frame bitmap (reserving the first
+ * 4 MiB for the kernel), direct-maps all physical RAM into the higher half
+ * starting at 0xC0000000 (PDE 768+), removes the temporary boot identity map
+ * at PDE 0, and loads `_paging_kernel_page_directory` into CR3.
+ */
 void paging_initialize(uint32_t bytes) {
     uint32_t maximum = SYSTEM_MEMORY_MB << 20;
     if (bytes > maximum) bytes = maximum;
     memory_frames = bytes / PAGE_FRAME_SIZE;
     statistics = (struct PagingStatistics){.memory_bytes = memory_frames * PAGE_FRAME_SIZE};
+    user_page_high_water = 0;
+    user_page_alloc_hint = 0;
+    frame_alloc_hint = KERNEL_RESERVED_PAGE_FRAME_COUNT;
     fifo_head = -1;
     fifo_tail = -1;
     mmio_next_virt = MMIO_PDE_START * 0x400000u;
@@ -267,6 +303,10 @@ static struct PageTable *lookup_table(struct PageDirectory *dir, uint32_t index)
     return (pde & PRESENT) ? direct((pde & ADDRESS_MASK) / PAGE_FRAME_SIZE) : NULL;
 }
 
+/*
+ * paging_get_page_table: Returns the 4 KiB PageTable for `dir->table[index]`,
+ * allocating and zeroing a new resident page-table frame if one doesn't exist yet.
+ */
 struct PageTable *paging_get_page_table(struct PageDirectory *dir, uint32_t index) {
     if (!dir || index >= 768) return NULL;
     struct PageTable *table = lookup_table(dir, index);
@@ -300,6 +340,11 @@ void update_page_directory_entry(struct PageDirectory *dir, void *phys, void *vi
         flush_single_tlb(virt);
 }
 
+/*
+ * acquire_frame: Returns a free 4 KiB physical frame. If RAM is full and swap
+ * is enabled, evicts the oldest resident user page (FIFO) to the swap disk,
+ * replaces its PTE with a SWAPPED marker + slot index, and reuses its frame.
+ */
 static uint32_t acquire_frame(void) {
     uint32_t frame = reserve_frame();
     if (frame || !swap_ready) return frame;
@@ -338,8 +383,21 @@ static uint32_t acquire_frame(void) {
 }
 
 static uint32_t find_free_user_page_slot(void) {
-    for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i)
-        if (!user_pages[i].allocated) return i;
+    uint32_t start = user_page_alloc_hint < PAGING_MAX_USER_PAGES ? user_page_alloc_hint : 0u;
+    for (uint32_t i = start; i < PAGING_MAX_USER_PAGES; ++i) {
+        if (!user_pages[i].allocated) {
+            user_page_alloc_hint = i + 1u;
+            if (i + 1u > user_page_high_water) user_page_high_water = i + 1u;
+            return i;
+        }
+    }
+    for (uint32_t i = 0; i < start; ++i) {
+        if (!user_pages[i].allocated) {
+            user_page_alloc_hint = i + 1u;
+            if (i + 1u > user_page_high_water) user_page_high_water = i + 1u;
+            return i;
+        }
+    }
     return PAGING_MAX_USER_PAGES;
 }
 
@@ -368,6 +426,11 @@ bool paging_allocate_check(uint32_t amount) {
     return required_frames <= available;
 }
 
+/*
+ * paging_allocate_user_page_frame: Eagerly allocates and zeroes one 4 KiB
+ * physical frame, maps it at `virt` in `dir` with PRESENT|WRITABLE|USER, and
+ * registers it in the `user_pages` FIFO list for potential swap-out later.
+ */
 bool paging_allocate_user_page_frame(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
     if (!dir || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
@@ -406,19 +469,24 @@ bool paging_set_user_page_readonly(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
     if (!dir || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
     struct PageTableEntry *entry = lookup_entry(dir, address);
-    if (!entry || !(entry->value & PRESENT)) return false;
+    if (!entry || !(entry->value & (PRESENT | SWAPPED))) return false;
     entry->value &= ~WRITABLE;
-    for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i) {
+    for (uint32_t i = 0; i < user_page_high_water; ++i) {
         if (user_pages[i].allocated && user_pages[i].owner == dir && user_pages[i].address == address) {
             user_pages[i].readonly = true;
             break;
         }
     }
-    if (dir == paging_get_current_page_directory_addr())
+    if ((entry->value & PRESENT) && dir == paging_get_current_page_directory_addr())
         flush_single_tlb(virt);
     return true;
 }
 
+/*
+ * paging_reserve_user_demand_page: Marks a user virtual page as DEMAND_ZERO
+ * (PRESENT=0) without allocating a physical frame yet. A physical frame is
+ * lazily allocated & zeroed on first access inside `paging_handle_page_fault()`.
+ */
 bool paging_reserve_user_demand_page(struct PageDirectory *dir, void *virt) {
     uint32_t address = (uintptr_t)virt;
     if (!dir || address >= KERNEL_VIRTUAL_BASE || (address & 4095)) return false;
@@ -446,7 +514,7 @@ bool paging_free_user_page_frame(struct PageDirectory *dir, void *virt) {
         return true;
     }
 
-    for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i) {
+    for (uint32_t i = 0; i < user_page_high_water; ++i) {
         if (!user_pages[i].allocated || user_pages[i].owner != dir || user_pages[i].address != address)
             continue;
         if (entry->value & PRESENT) {
@@ -463,6 +531,9 @@ bool paging_free_user_page_frame(struct PageDirectory *dir, void *virt) {
         user_pages[i].resident = false;
         user_pages[i].readonly = false;
         user_pages[i].owner = NULL;
+        if (i < user_page_alloc_hint) user_page_alloc_hint = i;
+        while (user_page_high_water > 0 && !user_pages[user_page_high_water - 1u].allocated)
+            --user_page_high_water;
         if (dir == paging_get_current_page_directory_addr())
             flush_single_tlb(virt);
         maybe_reclaim_empty_page_table(dir, address >> 22);
@@ -471,7 +542,13 @@ bool paging_free_user_page_frame(struct PageDirectory *dir, void *virt) {
     return false;
 }
 
-bool paging_user_buffer(const void *ptr, uint32_t size) {
+/*
+ * paging_user_buffer_ex: Security check for syscalls — walks every 4 KiB page
+ * spanned by [ptr, ptr+size) in the current page directory and verifies it is
+ * below KERNEL_VIRTUAL_BASE, marked USER, backed (PRESENT, SWAPPED, or
+ * DEMAND_ZERO), and WRITABLE when `require_writable` is true (prevents CR0.WP #PF).
+ */
+bool paging_user_buffer_ex(const void *ptr, uint32_t size, bool require_writable) {
     uint32_t start = (uintptr_t)ptr;
     if (start >= KERNEL_VIRTUAL_BASE || size > KERNEL_VIRTUAL_BASE - start) return false;
     if (!size) return true;
@@ -481,10 +558,51 @@ bool paging_user_buffer(const void *ptr, uint32_t size) {
         struct PageTableEntry *entry = lookup_entry(dir, address);
         if (!entry || !(entry->value & USER) || !(entry->value & (PRESENT | SWAPPED | DEMAND_ZERO)))
             return false;
+        if (require_writable && !(entry->value & WRITABLE))
+            return false;
         if (address >= (end & ADDRESS_MASK)) return true;
     }
 }
 
+bool paging_user_buffer(const void *ptr, uint32_t size) {
+    return paging_user_buffer_ex(ptr, size, false);
+}
+
+bool paging_user_buffer_write(void *ptr, uint32_t size) {
+    return paging_user_buffer_ex(ptr, size, true);
+}
+
+bool paging_user_cstring(const char *str, uint32_t max_len, uint32_t *out_len) {
+    if (!str) return false;
+    uint32_t base = (uintptr_t)str;
+    if (base >= KERNEL_VIRTUAL_BASE) return false;
+    struct PageDirectory *dir = paging_get_current_page_directory_addr();
+    uint32_t last_page = 0xFFFFFFFFu;
+    for (uint32_t len = 0; len <= max_len; ++len) {
+        if (len >= KERNEL_VIRTUAL_BASE - base) return false;
+        uint32_t addr = base + len;
+        uint32_t page = addr & ADDRESS_MASK;
+        if (page != last_page) {
+            struct PageTableEntry *entry = lookup_entry(dir, page);
+            if (!entry || !(entry->value & USER) || !(entry->value & (PRESENT | SWAPPED | DEMAND_ZERO)))
+                return false;
+            last_page = page;
+        }
+        if (str[len] == '\0') {
+            if (out_len) *out_len = len;
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * paging_handle_page_fault: Handles #PF (INT 14) for non-present user pages.
+ * - DEMAND_ZERO: allocates a fresh zeroed frame and maps it PRESENT|WRITABLE|USER.
+ * - SWAPPED: acquires a frame (possibly evicting another page), reads the 8
+ *   sectors (4 KiB) back from the swap disk, and restores its R/W permission.
+ * Returns false on protection violations (error bit 0) or unmapped addresses.
+ */
 bool paging_handle_page_fault(uint32_t address, uint32_t error) {
     /* Protection violations (bit 0 = Present) and kernel addresses are fatal faults. */
     if ((error & 1) || address >= KERNEL_VIRTUAL_BASE) return false;
@@ -520,7 +638,7 @@ bool paging_handle_page_fault(uint32_t address, uint32_t error) {
     if (slot >= PAGING_SWAP_SLOTS || !swap_slots[slot]) return false;
 
     int32_t record = -1;
-    for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i) {
+    for (uint32_t i = 0; i < user_page_high_water; ++i) {
         if (user_pages[i].allocated && user_pages[i].owner == dir && user_pages[i].address == page_addr) {
             record = (int32_t)i;
             break;
@@ -549,7 +667,7 @@ bool paging_handle_page_fault(uint32_t address, uint32_t error) {
 
 static void release_directory_user_pages(struct PageDirectory *dir) {
     if (!dir) return;
-    for (uint32_t i = 0; i < PAGING_MAX_USER_PAGES; ++i) {
+    for (uint32_t i = 0; i < user_page_high_water; ++i) {
         if (user_pages[i].allocated && user_pages[i].owner == dir)
             (void)paging_free_user_page_frame(dir, (void *)user_pages[i].address);
     }
@@ -568,6 +686,11 @@ void paging_release_user_pages(void) {
     release_directory_user_pages(paging_get_current_page_directory_addr());
 }
 
+/*
+ * paging_create_new_page_directory: Allocates a per-process PageDirectory,
+ * copies the kernel's higher-half (768+) and MMIO (960+) mappings so syscalls
+ * and IRQs work in any process context, and sets the recursive PDE at 1023.
+ */
 struct PageDirectory *paging_create_new_page_directory(void) {
     for (uint32_t i = 0; i < PAGING_DIRECTORY_TABLE_MAX_COUNT; ++i) {
         if (page_directory_used[i]) continue;

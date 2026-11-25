@@ -62,6 +62,21 @@ static bool pcb_track_page(struct ProcessControlBlock *pcb, void *vaddr) {
     return true;
 }
 
+static void pcb_untrack_page(struct ProcessControlBlock *pcb, void *vaddr) {
+    struct ProcessPageNode **pp = &pcb->memory.page_list_head;
+    while (*pp) {
+        if ((*pp)->vaddr == vaddr) {
+            struct ProcessPageNode *victim = *pp;
+            *pp = victim->next;
+            kfree(victim);
+            if (pcb->memory.page_frame_used_count > 0)
+                pcb->memory.page_frame_used_count--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
 static void pcb_free_page_list(struct ProcessControlBlock *pcb) {
     struct ProcessPageNode *cur = pcb->memory.page_list_head;
     while (cur) {
@@ -81,6 +96,11 @@ static void pcb_free_io(struct ProcessControlBlock *pcb) {
     pcb->io.capture_stdout = false;
 }
 
+/*
+ * process_stdout_write: Appends a process's stdout bytes into a dynamically
+ * growing kernel buffer (up to 2 MiB) when `capture_stdout` is enabled (for
+ * shell pipelines `cmd1 | cmd2`).
+ */
 void process_stdout_write(struct ProcessControlBlock *pcb, const char *data, uint32_t len) {
     if (!pcb || !pcb->io.capture_stdout || !data || !len) return;
     uint32_t need = pcb->io.stdout_len + len;
@@ -103,38 +123,69 @@ void process_stdout_write(struct ProcessControlBlock *pcb, const char *data, uin
     pcb->io.stdout_len += len;
 }
 
+/*
+ * process_sbrk: Implements SYS_SBRK for user-space `umalloc`. Moves `heap_break`
+ * up/down below the user stack guard, reserving new pages lazily as DEMAND_ZERO
+ * (with rollback on failure) and unmapping freed pages when shrinking.
+ */
 void *process_sbrk(struct ProcessControlBlock *pcb, int32_t increment) {
     if (!pcb || !pcb->context.page_directory_virtual_addr)
         return (void *)(uintptr_t)-1;
     uint32_t old_brk = pcb->memory.heap_break;
     if (increment == 0) return (void *)(uintptr_t)old_brk;
+    struct PageDirectory *pd = pcb->context.page_directory_virtual_addr;
     if (increment < 0) {
-        uint32_t dec = (uint32_t)(-increment);
+        uint32_t dec = 0u - (uint32_t)increment;
         if (dec > old_brk - pcb->memory.heap_start)
             return (void *)(uintptr_t)-1;
-        pcb->memory.heap_break = old_brk - dec;
+        uint32_t new_brk = old_brk - dec;
+        uint32_t old_page_end = (old_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
+        uint32_t new_page_end = (new_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
+        for (uint32_t addr = new_page_end; addr < old_page_end; addr += PAGE_FRAME_SIZE) {
+            void *va = (void *)(uintptr_t)addr;
+            (void)paging_free_user_page_frame(pd, va);
+            pcb_untrack_page(pcb, va);
+        }
+        pcb->memory.heap_break = new_brk;
         return (void *)(uintptr_t)old_brk;
     }
     uint32_t inc = (uint32_t)increment;
     uint32_t stack_guard = USER_STACK_TOP - (USER_STACK_PAGES + 16u) * PAGE_FRAME_SIZE;
-    if (inc > stack_guard - old_brk)
+    if (old_brk > stack_guard || inc > stack_guard - old_brk)
         return (void *)(uintptr_t)-1;
     uint32_t new_brk = old_brk + inc;
 
     uint32_t old_page_end = (old_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
     uint32_t new_page_end = (new_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
-    struct PageDirectory *pd = pcb->context.page_directory_virtual_addr;
 
     for (uint32_t addr = old_page_end; addr < new_page_end; addr += PAGE_FRAME_SIZE) {
-        if (!paging_reserve_user_demand_page(pd, (void *)(uintptr_t)addr))
+        void *va = (void *)(uintptr_t)addr;
+        if (!paging_reserve_user_demand_page(pd, va)) {
+            for (uint32_t rb = old_page_end; rb < addr; rb += PAGE_FRAME_SIZE) {
+                (void)paging_free_user_page_frame(pd, (void *)(uintptr_t)rb);
+                pcb_untrack_page(pcb, (void *)(uintptr_t)rb);
+            }
             return (void *)(uintptr_t)-1;
-        (void)pcb_track_page(pcb, (void *)(uintptr_t)addr);
+        }
+        if (!pcb_track_page(pcb, va)) {
+            (void)paging_free_user_page_frame(pd, va);
+            for (uint32_t rb = old_page_end; rb < addr; rb += PAGE_FRAME_SIZE) {
+                (void)paging_free_user_page_frame(pd, (void *)(uintptr_t)rb);
+                pcb_untrack_page(pcb, (void *)(uintptr_t)rb);
+            }
+            return (void *)(uintptr_t)-1;
+        }
     }
     pcb->memory.heap_break = new_brk;
     return (void *)(uintptr_t)old_brk;
 }
 
-/* Load an MXEF executable with hardware page protection (.text/.rodata Read-Only, .data/.bss RW) */
+/*
+ * load_mxef_image: Validates and loads an MXEF executable into `new_pd`.
+ * - `.bss` (NOBITS) sections are reserved lazily as demand-zero RW pages.
+ * - `.text`/`.rodata`/`.data` are loaded eagerly from MariFS, and non-writable
+ *   sections (`.text`/`.rodata`) are locked Read-Only in hardware (PTE.RW=0).
+ */
 static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessControlBlock *new_pcb,
                                uint32_t file_id, uint32_t file_size,
                                uint32_t *out_entry, uint32_t *out_heap_start) {
@@ -155,8 +206,9 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
         const struct MXEFSection *s = &hdr.sections[i];
         if ((s->vaddr & (PAGE_FRAME_SIZE - 1u)) != 0 ||
             s->vaddr < USER_IMAGE_BASE ||
+            s->vaddr >= hdr.image_end ||
             s->mem_size == 0 ||
-            s->vaddr + s->mem_size > hdr.image_end) {
+            s->mem_size > hdr.image_end - s->vaddr) {
             return PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT;
         }
         uint32_t aligned_mem = (s->mem_size + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
@@ -171,7 +223,9 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
                     return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
             }
         } else {
-            if (s->file_offset + s->file_size > file_size || s->file_size > aligned_mem)
+            if (s->file_offset > file_size ||
+                s->file_size > file_size - s->file_offset ||
+                s->file_size > aligned_mem)
                 return PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT;
             /* Allocate eager pages, copy section bytes from MariFS, then apply RO if !writable */
             for (uint32_t off = 0; off < aligned_mem; off += PAGE_FRAME_SIZE) {
@@ -187,7 +241,8 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
                 /* Hardware write-protection for .text and .rodata (CR0.WP=1 + PTE.RW=0)! */
                 for (uint32_t off = 0; off < aligned_mem; off += PAGE_FRAME_SIZE) {
                     void *va = (void *)(uintptr_t)(s->vaddr + off);
-                    (void)paging_set_user_page_readonly(new_pd, va);
+                    if (!paging_set_user_page_readonly(new_pd, va))
+                        return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
                 }
             }
         }
@@ -233,6 +288,15 @@ static int32_t load_legacy_image(struct PageDirectory *new_pd, struct ProcessCon
     return PROCESS_CREATE_SUCCESS;
 }
 
+/*
+ * process_create_user_process_ex: Full Ring-3 process loader.
+ * 1. Looks up the executable in MariFS and copies argv/stdin into kernel heap
+ *    *before* switching CR3 (since caller's user pointers won't be mapped in new_pd).
+ * 2. Creates a new PageDirectory, switches CR3 to it, and loads MXEF/legacy code.
+ * 3. Allocates the Ring-3 stack and pushes `argc`, `argv[]`, and arg strings
+ *    matching the layout expected by `crt0.s`.
+ * 4. Initializes Ring-3 Context (CS=0x1B, DS/ES/FS/GS=0x23, IF=1) and marks READY.
+ */
 int32_t process_create_user_process_ex(struct MariFSRequest request,
                                        uint32_t argc, const char *const *argv,
                                        uint32_t cwd_inode,
@@ -268,6 +332,7 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
     char *kargs[USER_EXEC_MAX_ARGS];
     uint32_t karg_lens[USER_EXEC_MAX_ARGS];
     uint32_t actual_argc = 0;
+    uint32_t argv_bytes = 0;
     if (argc > 0 && argv != NULL) {
         for (uint32_t i = 0; i < argc; ++i) {
             const char *s = argv[i];
@@ -282,6 +347,7 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
             memcpy(kargs[actual_argc], s, slen);
             kargs[actual_argc][slen] = '\0';
             karg_lens[actual_argc] = slen + 1u;
+            argv_bytes += slen + 1u;
             ++actual_argc;
         }
     } else {
@@ -289,7 +355,12 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
         if (!kargs[0]) return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
         memcpy(kargs[0], name_copy, nlen + 1u);
         karg_lens[0] = nlen + 1u;
+        argv_bytes = nlen + 1u;
         actual_argc = 1;
+    }
+    if (argv_bytes + (actual_argc + 4u) * 4u + 16u > (USER_STACK_PAGES - 1u) * PAGE_FRAME_SIZE) {
+        for (uint32_t j = 0; j < actual_argc; ++j) kfree(kargs[j]);
+        return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
     }
 
     uint8_t *kstdin = NULL;
@@ -437,6 +508,11 @@ static void wake_waiting_parent(uint32_t child_pid) {
     }
 }
 
+/*
+ * release_process_resources: Tears down hardware/kernel resources owned by a
+ * dying process (VGA graphics mode + SB16 audio if owned, GUI windows, tracked
+ * user pages, and the process's PageDirectory after switching CR3 back to kernel).
+ */
 static void release_process_resources(struct ProcessControlBlock *pcb) {
     uint32_t pid = pcb->metadata.pid;
     if (vga_get_owner_pid() == pid) {
@@ -454,6 +530,11 @@ static void release_process_resources(struct ProcessControlBlock *pcb) {
     pcb->context.page_directory_virtual_addr = NULL;
 }
 
+/*
+ * process_exit_current: Handles SYS_EXIT for the currently running process.
+ * Releases memory/devices immediately; if a parent may `waitpid` or read
+ * captured stdout, transitions to ZOMBIE and wakes the parent, else frees PCB.
+ */
 void process_exit_current(int32_t exit_code) {
     struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
     if (!cur) return;
@@ -481,6 +562,10 @@ void process_exit_current(int32_t exit_code) {
     }
 }
 
+/*
+ * process_reap_zombie: Collects a ZOMBIE child's exit code and captured stdout
+ * buffer (for pipelines) and frees its PCB slot. Returns 1 if still running.
+ */
 int32_t process_reap_zombie(uint32_t child_pid, int32_t *out_status,
                             void *stdout_dst, uint32_t stdout_cap, uint32_t *stdout_len_out) {
     struct ProcessControlBlock *child = process_find_by_pid(child_pid);

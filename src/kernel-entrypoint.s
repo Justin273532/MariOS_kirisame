@@ -31,6 +31,10 @@ align 4                              ; the code must be 4 byte aligned
 section .setup.text
 ; GRUB enters the physical address; symbols retain higher-half relocation.
 loader equ (bootstrap - KERNEL_BASE)
+; bootstrap: Entry point called by GRUB in 32-bit protected mode (paging OFF).
+; Sets up a temporary identity mapping (0..4 MiB) AND higher-half mapping
+; (0xC0000000..0xC0400000) plus a recursive PDE at index 1023, enables paging
+; (CR0.PG + CR0.WP), and jumps to `higher_half` virtual addresses.
 bootstrap:
     cli
     cld
@@ -62,6 +66,9 @@ bootstrap:
     jmp eax
 
 section .text
+; higher_half: Runs after paging is enabled at virtual addresses >= 0xC0000000.
+; Sets up the 2 MiB kernel stack, passes the Multiboot info pointer from ESI,
+; and calls C `kernel_setup()`. Halts forever if `kernel_setup` ever returns.
 higher_half:
     mov esp, kernel_stack_top
     xor ebp, ebp
@@ -74,6 +81,10 @@ higher_half:
     jmp .loop
 
 ; More details: https://en.wikibooks.org/wiki/X86_Assembly/Protected_Mode
+; load_gdt(struct GDTR *gdtr): Loads our Global Descriptor Table into GDTR,
+; ensures CR0.PE (Protection Enable) is set, performs a far jump to reload CS
+; with the kernel code selector (0x08), and reloads all data segment registers
+; with the kernel data selector (0x10).
 load_gdt:
     cli
     mov  eax, [esp+4]
@@ -97,6 +108,9 @@ flush_cs:
     mov gs, ax
     ret
 
+; set_tss_register(): Loads the Task Register (TR) with the TSS selector (0x28).
+; Required so the CPU knows which kernel stack (TSS.esp0/ss0) to switch to
+; when an interrupt or syscall transitions from Ring 3 (user) to Ring 0 (kernel).
 set_tss_register:
     mov ax, 0x28 | 0
     ltr ax
@@ -105,6 +119,10 @@ set_tss_register:
 section .note.GNU-stack noalloc noexec nowrite progbits
 
 section .text
+; kernel_execute_user_program(void *entry, void *user_stack):
+; Transitions from Ring 0 (kernel) to Ring 3 (user mode) by hand-crafting an
+; IRET stack frame (SS=0x23, ESP, EFLAGS with IF=1, CS=0x1B, EIP), zeroing
+; general-purpose registers, and executing `iret`.
 global kernel_execute_user_program
 kernel_execute_user_program:
     mov ecx, [esp+4]

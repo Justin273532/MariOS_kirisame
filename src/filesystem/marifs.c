@@ -11,6 +11,7 @@ static void *fs_alloc(size_t sz) { return kzalloc(sz); }
 
 static struct MariFSSuperblock superblock;
 static uint8_t                 block_bitmap[MARIFS_BITMAP_BLOCKS * BLOCK_SIZE];
+static uint8_t                 io_bounce[16u * BLOCK_SIZE];
 static struct MariFSEntry     *entry_cache = NULL;
 static bool                    fs_ready = false;
 
@@ -263,7 +264,30 @@ static uint32_t alloc_entry_slot(void) {
     return 0;
 }
 
-/* Allocate blocks into extents (greedy largest contiguous runs so big files like doom1.wad use 1 extent!) */
+static void free_in_memory_extents(struct MariFSEntry *e,
+                                   const struct MariFSExtent *ind, uint32_t ind_cnt) {
+    for (uint8_t i = 0; i < e->extent_count && i < MARIFS_DIRECT_EXTENTS; ++i) {
+        for (uint32_t k = 0; k < e->extents[i].block_count; ++k)
+            bitmap_clear(e->extents[i].start_block + k);
+    }
+    if (ind) {
+        for (uint32_t i = 0; i < ind_cnt && i < MARIFS_INDIRECT_EXTENTS; ++i) {
+            for (uint32_t k = 0; k < ind[i].block_count; ++k)
+                bitmap_clear(ind[i].start_block + k);
+        }
+    }
+    if (e->indirect_extent_block >= MARIFS_DATA_START && e->indirect_extent_block < MARIFS_TOTAL_BLOCKS)
+        bitmap_clear(e->indirect_extent_block);
+    e->extent_count = 0;
+    e->indirect_extent_block = 0;
+}
+
+/*
+ * alloc_extents_for_file: Greedy contiguous block allocator for MariFS.
+ * Scans the block bitmap (skipping full 0xFF bytes) for contiguous free runs
+ * and records `(start_block, block_count)` extents (direct + optional 1-sector
+ * indirect table), rolling back all allocated bits if allocation fails.
+ */
 static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed,
                                    struct MariFSExtent *indirect_out, uint32_t *indirect_cnt_out) {
     e->extent_count = 0;
@@ -275,9 +299,20 @@ static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed
     uint32_t remain = blocks_needed;
     uint32_t cursor = MARIFS_DATA_START;
     while (remain > 0) {
-        /* Find next free run */
-        while (cursor < MARIFS_TOTAL_BLOCKS && bitmap_test(cursor)) ++cursor;
-        if (cursor >= MARIFS_TOTAL_BLOCKS) return false;
+        /* Find next free run (skip full 0xFF bitmap bytes 8 blocks at a time) */
+        while (cursor < MARIFS_TOTAL_BLOCKS) {
+            if ((cursor & 7u) == 0 && block_bitmap[cursor >> 3] == 0xFFu) {
+                cursor += 8u;
+                continue;
+            }
+            if (!bitmap_test(cursor)) break;
+            ++cursor;
+        }
+        if (cursor >= MARIFS_TOTAL_BLOCKS) {
+            free_in_memory_extents(e, indirect_out, *indirect_cnt_out);
+            *indirect_cnt_out = 0;
+            return false;
+        }
         uint32_t start = cursor;
         uint32_t run = 0;
         while (cursor < MARIFS_TOTAL_BLOCKS && !bitmap_test(cursor) && run < remain) {
@@ -292,7 +327,12 @@ static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed
             e->extents[e->extent_count].block_count = run;
             e->extent_count++;
         } else {
-            if (*indirect_cnt_out >= MARIFS_INDIRECT_EXTENTS) return false;
+            if (*indirect_cnt_out >= MARIFS_INDIRECT_EXTENTS) {
+                for (uint32_t i = 0; i < run; ++i) bitmap_clear(start + i);
+                free_in_memory_extents(e, indirect_out, *indirect_cnt_out);
+                *indirect_cnt_out = 0;
+                return false;
+            }
             indirect_out[*indirect_cnt_out].start_block = start;
             indirect_out[*indirect_cnt_out].block_count = run;
             (*indirect_cnt_out)++;
@@ -303,10 +343,19 @@ static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed
     if (*indirect_cnt_out > 0) {
         /* Allocate 1 sector for indirect extent table */
         uint32_t iblk = 0;
-        for (uint32_t b = MARIFS_DATA_START; b < MARIFS_TOTAL_BLOCKS; ++b) {
+        for (uint32_t b = MARIFS_DATA_START; b < MARIFS_TOTAL_BLOCKS; ) {
+            if ((b & 7u) == 0 && block_bitmap[b >> 3] == 0xFFu) {
+                b += 8u;
+                continue;
+            }
             if (!bitmap_test(b)) { iblk = b; break; }
+            ++b;
         }
-        if (!iblk) return false;
+        if (!iblk) {
+            free_in_memory_extents(e, indirect_out, *indirect_cnt_out);
+            *indirect_cnt_out = 0;
+            return false;
+        }
         bitmap_set(iblk);
         e->indirect_extent_block = iblk;
     }
@@ -334,6 +383,12 @@ static void free_entry_extents(struct MariFSEntry *e) {
     e->indirect_extent_block = 0;
 }
 
+/*
+ * marifs_read_offset: Random-access streaming reader for MariFS files.
+ * Walks the file's direct (and optional indirect) extents to locate `offset`,
+ * staging aligned 512B sector reads (up to 16 at a time) through `io_bounce`
+ * so ATA I/O never page-faults on Ring-3 buffers while IRQs are masked.
+ */
 int32_t marifs_read_offset(uint32_t entry_id, uint32_t offset, void *buf, uint32_t length) {
     if (!fs_ready || entry_id < MARIFS_ROOT_ID || entry_id >= MARIFS_MAX_ENTRIES || !buf)
         return -1;
@@ -390,14 +445,15 @@ int32_t marifs_read_offset(uint32_t entry_id, uint32_t offset, void *buf, uint32
             cur_off += take;
             want_here -= take;
         }
-        /* Fast multi-sector aligned bulk read (cap at 16 sectors = 8 KiB so IRQs stay responsive) */
+        /* Fast multi-sector aligned bulk read via kernel bounce buffer (cap at 16 sectors = 8 KiB) */
         while (want_here >= BLOCK_SIZE) {
             uint32_t lba = ex.start_block + (in_ext / BLOCK_SIZE);
             uint32_t whole = want_here / BLOCK_SIZE;
             if (whole > 16u) whole = 16u;
-            read_blocks(dst + done, lba, (uint8_t)whole);
+            read_blocks(io_bounce, lba, (uint8_t)whole);
             if (disk_has_error()) return -1;
             uint32_t chunk = whole * BLOCK_SIZE;
+            memcpy(dst + done, io_bounce, chunk);
             done += chunk;
             in_ext += chunk;
             cur_off += chunk;
@@ -443,6 +499,12 @@ int8_t marifs_read_directory(struct MariFSRequest *request) {
     return 0;
 }
 
+/*
+ * marifs_write: Creates a new file or directory in MariFS.
+ * Allocates an entry slot and contiguous extents, stages payload writes through
+ * `io_bounce` + writes any indirect extent block, syncs metadata (rolling back
+ * on I/O failure), and inserts `(name_hash, id)` + `(dir_key, id)` into both B+ Trees.
+ */
 int8_t marifs_write(struct MariFSRequest *request) {
     if (!fs_ready || !request) return -1;
     if (!is_valid_dir(request->parent_inode)) return 2;
@@ -472,11 +534,9 @@ int8_t marifs_write(struct MariFSRequest *request) {
 
     if (!request->is_directory && request->buffer_size > 0) {
         uint32_t blocks_needed = (request->buffer_size + BLOCK_SIZE - 1u) / BLOCK_SIZE;
-        if (!alloc_extents_for_file(&new_e, blocks_needed, ind, &ind_cnt)) {
-            free_entry_extents(&new_e);
+        if (!alloc_extents_for_file(&new_e, blocks_needed, ind, &ind_cnt))
             return -1;
-        }
-        /* Write file payload across allocated extents */
+        /* Write file payload across allocated extents via kernel bounce buffer */
         const uint8_t *src = (const uint8_t *)request->buf;
         uint32_t written = 0;
         uint32_t total_ext = new_e.extent_count + ind_cnt;
@@ -492,9 +552,10 @@ int8_t marifs_write(struct MariFSRequest *request) {
             uint32_t done_secs = 0;
             while (done_secs < full_secs) {
                 uint32_t chunk = full_secs - done_secs;
-                if (chunk > 64u) chunk = 64u;
-                write_blocks(src + written, lba + done_secs, (uint8_t)chunk);
-                if (disk_has_error()) { free_entry_extents(&new_e); return -1; }
+                if (chunk > 16u) chunk = 16u;
+                memcpy(io_bounce, src + written, chunk * BLOCK_SIZE);
+                write_blocks(io_bounce, lba + done_secs, (uint8_t)chunk);
+                if (disk_has_error()) { free_in_memory_extents(&new_e, ind, ind_cnt); return -1; }
                 written += chunk * BLOCK_SIZE;
                 done_secs += chunk;
             }
@@ -503,20 +564,24 @@ int8_t marifs_write(struct MariFSRequest *request) {
                 memset(tail_sec, 0, sizeof(tail_sec));
                 memcpy(tail_sec, src + written, rem);
                 write_blocks(tail_sec, lba + full_secs, 1);
-                if (disk_has_error()) { free_entry_extents(&new_e); return -1; }
+                if (disk_has_error()) { free_in_memory_extents(&new_e, ind, ind_cnt); return -1; }
                 written += rem;
             }
         }
         if (ind_cnt > 0 && new_e.indirect_extent_block >= MARIFS_DATA_START) {
             write_blocks(ind, new_e.indirect_extent_block, 1);
-            if (disk_has_error()) { free_entry_extents(&new_e); return -1; }
+            if (disk_has_error()) { free_in_memory_extents(&new_e, ind, ind_cnt); return -1; }
         }
     }
 
     entry_cache[id] = new_e;
     if (superblock.free_entries > 0) superblock.free_entries--;
-    if (!sync_entry_sector(id) || !sync_bitmap() || !sync_superblock())
+    if (!sync_entry_sector(id) || !sync_bitmap() || !sync_superblock()) {
+        free_in_memory_extents(&entry_cache[id], ind, ind_cnt);
+        memset(&entry_cache[id], 0, sizeof(entry_cache[id]));
+        superblock.free_entries++;
         return -1;
+    }
 
     uint64_t nkey = marifs_hash_name(new_e.name, new_e.name_len);
     uint64_t dkey = make_dir_key(new_e.parent_directory, new_e.name, new_e.name_len);
@@ -606,22 +671,35 @@ int8_t marifs_move(struct MariFSRequest source, uint32_t destination_parent,
         }
     }
 
-    uint64_t old_nkey = marifs_hash_name(e->name, e->name_len);
-    uint64_t old_dkey = make_dir_key(e->parent_directory, e->name, e->name_len);
-    (void)bptree_remove(&name_btree, old_nkey, src_id);
-    (void)bptree_remove(&dir_btree, old_dkey, src_id);
+    uint32_t old_parent = e->parent_directory;
+    uint8_t old_name_len = e->name_len;
+    char old_name[56];
+    memcpy(old_name, e->name, sizeof(old_name));
+
+    uint64_t old_nkey = marifs_hash_name(old_name, old_name_len);
+    uint64_t old_dkey = make_dir_key(old_parent, old_name, old_name_len);
 
     e->parent_directory = destination_parent;
     e->name_len = name_len;
     memcpy(e->name, name, name_len);
     e->name[name_len] = '\0';
 
+    if (!sync_entry_sector(src_id)) {
+        e->parent_directory = old_parent;
+        e->name_len = old_name_len;
+        memcpy(e->name, old_name, sizeof(old_name));
+        return -1;
+    }
+
+    (void)bptree_remove(&name_btree, old_nkey, src_id);
+    (void)bptree_remove(&dir_btree, old_dkey, src_id);
+
     uint64_t new_nkey = marifs_hash_name(e->name, e->name_len);
     uint64_t new_dkey = make_dir_key(e->parent_directory, e->name, e->name_len);
     (void)bptree_insert(&name_btree, new_nkey, src_id);
     (void)bptree_insert(&dir_btree, new_dkey, src_id);
 
-    return sync_entry_sector(src_id) ? 0 : -1;
+    return 0;
 }
 
 uint32_t marifs_btree_find(const char *name, uint8_t name_len,

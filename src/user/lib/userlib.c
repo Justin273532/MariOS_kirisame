@@ -17,6 +17,10 @@ struct UHeapBlock {
 
 static struct UHeapBlock *uheap_head = NULL;
 
+/*
+ * uheap_grow: Expands the user-space heap by calling `SYS_SBRK` (rounded up to
+ * 4 KiB pages, minimum 16 KiB) and appends the new free block to `uheap_head`.
+ */
 static struct UHeapBlock *uheap_grow(uint32_t payload_need) {
     uint32_t req = payload_need + sizeof(struct UHeapBlock);
     if (req < UHEAP_CHUNK_MIN) req = UHEAP_CHUNK_MIN;
@@ -39,6 +43,10 @@ static struct UHeapBlock *uheap_grow(uint32_t payload_need) {
     return blk;
 }
 
+/*
+ * umalloc: User-space first-fit heap allocator over `SYS_SBRK`. Aligns requests
+ * to 16 bytes, grows the heap if no free block fits, and splits excess space.
+ */
 void *umalloc(size_t size) {
     if (size == 0) size = UHEAP_ALIGN;
     uint32_t aligned = (uint32_t)((size + (UHEAP_ALIGN - 1u)) & ~(UHEAP_ALIGN - 1u));
@@ -226,6 +234,11 @@ int32_t u_fs_list(uint32_t parent, uint32_t index, struct MariFSDirItem *item) {
     return user_syscall(SYS_LIST, parent, index, (uintptr_t)item);
 }
 
+/*
+ * u_fs_parent_path: Resolves a relative or absolute path (e.g. "/bin/ls") by
+ * walking directory entries from `/` or `cwd` via SYS_LOOKUP, returning the
+ * parent directory's inode and the final basename component.
+ */
 int32_t u_fs_parent_path(uint32_t cwd, const char *path, uint32_t *parent_out, char name_out[256]) {
     uint32_t n = u_strlen(path);
     if (!n || n >= 2048u) return -1;

@@ -114,6 +114,7 @@ enum SyscallService {
 #define USER_KEY_END       0x014Fu
 #define USER_KEY_DOWN      0x0150u
 #define USER_KEY_PAGE_DOWN 0x0151u
+#define USER_KEY_DELETE    0x0153u
 
 #define USER_MOD_SHIFT     0x0003u
 #define USER_MOD_CTRL      0x000Cu

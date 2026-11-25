@@ -26,6 +26,8 @@ int main(int argc, char **argv) {
             struct UserKeyEvent ev;
             while (user_syscall(SYS_READ_KEY, (uintptr_t)&ev, 0, 0) == 1) {
                 if (ev.pressed && (ev.key == USER_KEY_ESCAPE || ev.character == 'q' || ev.character == 'Q')) {
+                    uint32_t clr_geom = (0xFFu << 16) | (72u << 8) | 8u;
+                    (void)user_syscall(SYS_PUTS_AT, (uintptr_t)"        ", clr_geom, 0x0Fu);
                     u_puts_color("Clock stopped.\n", U_COLOR_CYAN);
                     return 0;
                 }
@@ -39,8 +41,8 @@ int main(int argc, char **argv) {
                 format_two(display + 3, now.minute);
                 display[5] = ':';
                 format_two(display + 6, now.second);
-                /* Bottom-right of terminal area: row 24, col 72, length 8 */
-                uint32_t geom = (24u << 16) | (72u << 8) | 8u;
+                /* Bottom-right of terminal area: row 0xFF (bottom-most), col 72, length 8 */
+                uint32_t geom = (0xFFu << 16) | (72u << 8) | 8u;
                 (void)user_syscall(SYS_PUTS_AT, (uintptr_t)display, geom, 0x0Fu);
             }
         }

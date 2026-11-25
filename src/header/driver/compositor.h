@@ -11,6 +11,7 @@
 void     compositor_init(void);
 int32_t  compositor_create_window(uint32_t owner_pid, int32_t x, int32_t y,
                                   uint32_t w, uint32_t h, const char *title);
+bool     compositor_get_window_dims(uint32_t caller_pid, int32_t win_id, uint32_t *out_w, uint32_t *out_h);
 bool     compositor_present_window(uint32_t caller_pid, int32_t win_id, const uint32_t *rgb32);
 bool     compositor_destroy_window(uint32_t caller_pid, int32_t win_id);
 void     compositor_destroy_by_pid(uint32_t pid);

@@ -66,15 +66,18 @@ int main(int argc, char **argv) {
         struct UserWinEvent ev;
         while (user_syscall(SYS_WIN_POLL_EVENT, (uint32_t)win, (uintptr_t)&ev, 0) == 1) {
             if (ev.type == WIN_EVENT_CLOSE ||
-                (ev.type == WIN_EVENT_KEY && ev.pressed && (ev.key == USER_KEY_ESCAPE || ev.character == 'q'))) {
+                (ev.type == WIN_EVENT_KEY && ev.pressed &&
+                 (ev.key == USER_KEY_ESCAPE || ev.character == 'q' || ev.character == 'Q'))) {
                 (void)user_syscall(SYS_WIN_DESTROY, (uint32_t)win, 0, 0);
                 return 0;
             }
         }
 
         struct CMOSTime now;
-        (void)user_syscall(SYS_GET_TIME, (uintptr_t)&now, 0, 0);
-        if (now.second != last_sec) {
+        if (user_syscall(SYS_GET_TIME, (uintptr_t)&now, 0, 0) == 0 && now.second != last_sec) {
+            now.hour %= 24u;
+            now.minute %= 60u;
+            now.second %= 60u;
             last_sec = now.second;
             for (uint32_t y = 0; y < H; ++y) {
                 uint32_t bg = 0x0010162Cu + ((y / 8u) << 8);

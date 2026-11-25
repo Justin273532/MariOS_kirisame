@@ -27,6 +27,8 @@ void vbe_put_pixel(int32_t x, int32_t y, uint32_t rgb);
 void vbe_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb);
 void vbe_blend_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb, uint8_t alpha);
 void vbe_draw_char(int32_t x, int32_t y, char c, uint32_t fg_rgb, uint32_t bg_rgb, bool transparent_bg);
+void vbe_draw_char_clipped(int32_t x, int32_t y, char c, uint32_t fg_rgb,
+                           int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1);
 void vbe_draw_text(int32_t x, int32_t y, const char *s, uint32_t fg_rgb, uint32_t bg_rgb, bool transparent_bg);
 void vbe_present(void);
 void vbe_present_rect(int32_t x, int32_t y, int32_t w, int32_t h);
@@ -43,6 +45,7 @@ void    vbe_term_draw_span(uint8_t row, uint8_t col, const char *text, uint8_t l
 void    vbe_term_set_cursor(uint8_t row, uint8_t col);
 void    vbe_term_clear(void);
 void    vbe_term_redraw_all(void);
+void    vbe_term_redraw_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh);
 void    vbe_term_scroll_up(void);
 int32_t vbe_term_scroll_view(int32_t delta_lines);
 int32_t vbe_term_get_scroll_offset(void);

@@ -72,6 +72,11 @@ static void fill_dma_half(uint8_t half) {
         memset(dst + take, 0x80, SB_DMA_HALF - take);
 }
 
+/*
+ * setup_isa_dma_ch1: Programs the legacy 8237 ISA DMA controller (Channel 1)
+ * in auto-init mode over a 4 KiB physically contiguous buffer below 16 MiB so
+ * the Sound Blaster 16 streams PCM audio continuously without per-byte CPU I/O.
+ */
 static void setup_isa_dma_ch1(uint32_t phys_addr, uint16_t length_bytes) {
     uint16_t count = (uint16_t)(length_bytes - 1u);
     out(0x0Au, 0x05u);                                    /* Mask DMA channel 1 */
@@ -93,6 +98,8 @@ bool sb16_init(void) {
     dma_buf = (uint8_t *)paging_alloc_isa_dma_frames(1u);
     pcm_fifo = (uint8_t *)kmalloc(SB_FIFO_SIZE);
     if (!dma_buf || !pcm_fifo) {
+        if (dma_buf) { paging_free_kernel_frames(dma_buf, 1u); dma_buf = NULL; }
+        if (pcm_fifo) { kfree(pcm_fifo); pcm_fifo = NULL; }
         sb_present = false;
         return false;
     }
@@ -116,6 +123,10 @@ bool sb16_init(void) {
 
 bool sb16_is_present(void) { return sb_present; }
 
+/*
+ * sb16_start: Arms ISA DMA Channel 1 and commands the SB16 DSP (`0x41` sample
+ * rate, `0xC6` 8-bit auto-init unsigned mono) to fire IRQ5 every half-buffer (2 KiB).
+ */
 bool sb16_start(uint32_t sample_rate) {
     if (!sb_present) return false;
     if (sample_rate < 4000u || sample_rate > 44100u) sample_rate = 11025u;

@@ -18,6 +18,13 @@
 extern void kernel_test_run(void);
 #endif
 
+/*
+ * kernel_setup: Main C entry point called by `higher_half` in kernel-entrypoint.s.
+ * Initializes physical/virtual memory (paging + kernel heap), CPU tables (GDT,
+ * TSS, PIC, IDT), hardware drivers (framebuffer, keyboard, MariFS, VBE, mouse,
+ * SB16, RTL8139), and launches the Ring-3 init `shell` process. If the shell
+ * cannot be launched (or in test mode), falls back to a simple echo loop.
+ */
 void kernel_setup(uint32_t multiboot_info) {
     const uint32_t *info = (const uint32_t *)(KERNEL_VIRTUAL_BASE + multiboot_info);
     uint32_t memory_kib = (info[0] & 1) ? info[2] : 7u * 1024;

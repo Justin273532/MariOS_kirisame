@@ -174,7 +174,7 @@ def main():
         assert "MariFS v1" in scr and "B+ Tree Index" in scr, f"fsinfo failed:\n{scr}"
         scr = run_cmd(proc, "heapinfo")
         assert "Dynamic User Heap : PASS" in scr, f"heapinfo failed:\n{scr}"
-        print("PASS [2/12] MariFS 16 MiB + B+ Tree + Kernel & User Dynamic Heap!")
+        print("PASS [2/12] MariFS 64 MiB + B+ Tree + Kernel & User Dynamic Heap!")
 
         # 3. Verify Dynamic PATH array + export + pathdump
         scr = run_cmd(proc, "pathdump")

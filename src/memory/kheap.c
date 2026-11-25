@@ -14,7 +14,8 @@ struct KHeapBlock {
     struct KHeapBlock *prev;     /* physical neighbor within slab */
     struct KHeapBlock *next;     /* physical neighbor within slab */
     struct KHeapBlock *next_slab;/* only used on slab head */
-    uint32_t           _pad[2];
+    uint32_t           slab_frames;
+    uint32_t           _pad;
 } __attribute__((aligned(16)));
 
 _Static_assert((sizeof(struct KHeapBlock) % KHEAP_ALIGN) == 0, "KHeapBlock alignment");
@@ -33,6 +34,10 @@ static void kheap_irq_restore(uint32_t flags) {
     __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
 }
 
+/*
+ * kheap_add_slab: Requests contiguous kernel frames from the page allocator
+ * (default 256 KiB) and initializes them as a single free `KHeapBlock` slab.
+ */
 static struct KHeapBlock *kheap_add_slab(uint32_t min_payload) {
     uint32_t needed = min_payload + sizeof(struct KHeapBlock);
     uint32_t frames = (needed + PAGE_FRAME_SIZE - 1u) / PAGE_FRAME_SIZE;
@@ -54,6 +59,7 @@ static struct KHeapBlock *kheap_add_slab(uint32_t min_payload) {
     blk->prev = NULL;
     blk->next = NULL;
     blk->next_slab = slab_list;
+    blk->slab_frames = frames;
     slab_list = blk;
 
     heap_stats.total_bytes += blk->size;
@@ -73,6 +79,11 @@ void kheap_init(void) {
     kheap_irq_restore(flags);
 }
 
+/*
+ * kmalloc_locked: Best-fit kernel heap allocator (called with IRQs disabled).
+ * Aligns `size` to 16 bytes, searches all slabs for the smallest free block
+ * that fits, grows a new slab if needed, and splits off excess space if >= 32B.
+ */
 static void *kmalloc_locked(size_t size) {
     if (!heap_initialized) {
         slab_list = NULL;
@@ -110,6 +121,7 @@ static void *kmalloc_locked(size_t size) {
         rem->prev = best;
         rem->next = best->next;
         rem->next_slab = NULL;
+        rem->slab_frames = 0;
         if (best->next) best->next->prev = rem;
         best->next = rem;
         best->size = aligned;
@@ -138,6 +150,11 @@ void *kzalloc(size_t size) {
     return ptr;
 }
 
+/*
+ * kfree_locked: Marks a kernel heap block free, coalesces adjacent free `next`
+ * and `prev` blocks in the same slab, and reclaims empty expansion slabs back
+ * to the page allocator to curb fragmentation and reclaim physical RAM.
+ */
 static void kfree_locked(void *ptr) {
     if (!ptr) return;
     struct KHeapBlock *blk = ((struct KHeapBlock *)ptr) - 1;
@@ -169,6 +186,23 @@ static void kfree_locked(void *ptr) {
         blk->magic = 0;
         heap_stats.total_bytes += sizeof(struct KHeapBlock);
         heap_stats.free_bytes += sizeof(struct KHeapBlock);
+        blk = prv;
+    }
+
+    if (blk->prev == NULL && blk->next == NULL && blk->slab_frames > 0 && heap_stats.slab_count > 1u) {
+        struct KHeapBlock **pp = &slab_list;
+        while (*pp && *pp != blk) pp = &(*pp)->next_slab;
+        if (*pp == blk) {
+            *pp = blk->next_slab;
+            if (heap_stats.total_bytes >= blk->size) heap_stats.total_bytes -= blk->size;
+            else heap_stats.total_bytes = 0;
+            if (heap_stats.free_bytes >= blk->size) heap_stats.free_bytes -= blk->size;
+            else heap_stats.free_bytes = 0;
+            heap_stats.slab_count--;
+            uint32_t frames = blk->slab_frames;
+            blk->magic = 0;
+            paging_free_kernel_frames(blk, frames);
+        }
     }
 }
 

@@ -163,7 +163,29 @@ static int32_t poll_mouse_wheel_delta(void) {
     return delta;
 }
 
+static uint8_t *sh_cap_buf = NULL;
+static uint32_t sh_cap_len = 0;
+static uint32_t sh_cap_cap = 0;
+
 static void sh_puts_color(const char *s, uint32_t len, uint8_t color) {
+    if (sh_cap_buf && s && len) {
+        if (sh_cap_len + len > sh_cap_cap) {
+            uint32_t ncap = sh_cap_cap ? sh_cap_cap * 2u : 4096u;
+            while (ncap < sh_cap_len + len && ncap < 65536u) ncap *= 2u;
+            if (ncap > 65536u) ncap = 65536u;
+            if (ncap > sh_cap_cap) {
+                uint8_t *nb = (uint8_t *)urealloc(sh_cap_buf, ncap);
+                if (nb) { sh_cap_buf = nb; sh_cap_cap = ncap; }
+            }
+        }
+        uint32_t avail = sh_cap_cap > sh_cap_len ? sh_cap_cap - sh_cap_len : 0u;
+        uint32_t take = len < avail ? len : avail;
+        if (take) {
+            memcpy(sh_cap_buf + sh_cap_len, s, take);
+            sh_cap_len += take;
+        }
+        return;
+    }
     u_puts_len(s, len, color);
 }
 
@@ -174,7 +196,28 @@ static void sh_text_color(const char *s, uint8_t color) {
 static void sh_text(const char *s) { sh_text_color(s, U_COLOR_WHITE); }
 
 static void sh_putc(char c, uint8_t color) {
+    if (sh_cap_buf) {
+        sh_puts_color(&c, 1u, color);
+        return;
+    }
     u_putc_color(c, color);
+}
+
+static void sh_put_u32(uint32_t val, uint8_t color) {
+    char buf[16], out[16];
+    uint32_t n = 0;
+    do { buf[n++] = (char)('0' + (val % 10u)); val /= 10u; } while (val);
+    for (uint32_t i = 0; i < n; ++i) out[i] = buf[n - 1u - i];
+    sh_puts_color(out, n, color);
+}
+
+static void sh_put_hex(uint32_t val, uint8_t color) {
+    static const char hx[] = "0123456789ABCDEF";
+    char out[10];
+    out[0] = '0'; out[1] = 'x';
+    for (int i = 0; i < 8; ++i)
+        out[2 + i] = hx[(val >> ((7 - i) * 4)) & 0xFu];
+    sh_puts_color(out, 10u, color);
 }
 
 static void enter_scrollback_viewer(int32_t initial_step) {
@@ -472,12 +515,13 @@ static bool handle_builtin(uint32_t argc, char **argv, uint32_t depth) {
         return true;
     }
     if (u_streq(argv[0], "exit")) {
-        (void)user_syscall(SYS_EXIT, 0, 0, 0);
+        sh_text_color("Exiting MariOS_kirisame...\n", U_COLOR_YELLOW);
+        (void)user_syscall(SYS_POWER, 0, 0, 0);
         return true;
     }
     if (u_streq(argv[0], "history")) {
         for (uint32_t i = 0; i < hist_size; ++i) {
-            u_put_u32(i + 1u, U_COLOR_YELLOW);
+            sh_put_u32(i + 1u, U_COLOR_YELLOW);
             sh_text("  ");
             sh_text(hist_items[i]);
             sh_putc('\n', U_COLOR_WHITE);
@@ -542,12 +586,12 @@ static bool handle_builtin(uint32_t argc, char **argv, uint32_t depth) {
     }
     if (u_streq(argv[0], "pathdump")) {
         sh_text_color("=== Dynamic Heap PATH Array ===\n", U_COLOR_YELLOW);
-        sh_text("  struct addr : "); u_put_hex((uint32_t)(uintptr_t)&env_path, U_COLOR_CYAN); sh_putc('\n', U_COLOR_WHITE);
-        sh_text("  items heap  : "); u_put_hex((uint32_t)(uintptr_t)env_path.items, U_COLOR_CYAN); sh_putc('\n', U_COLOR_WHITE);
-        sh_text("  size / cap  : "); u_put_u32(env_path.size, U_COLOR_GREEN); sh_text(" / "); u_put_u32(env_path.capacity, U_COLOR_GREEN); sh_putc('\n', U_COLOR_WHITE);
+        sh_text("  struct addr : "); sh_put_hex((uint32_t)(uintptr_t)&env_path, U_COLOR_CYAN); sh_putc('\n', U_COLOR_WHITE);
+        sh_text("  items heap  : "); sh_put_hex((uint32_t)(uintptr_t)env_path.items, U_COLOR_CYAN); sh_putc('\n', U_COLOR_WHITE);
+        sh_text("  size / cap  : "); sh_put_u32(env_path.size, U_COLOR_GREEN); sh_text(" / "); sh_put_u32(env_path.capacity, U_COLOR_GREEN); sh_putc('\n', U_COLOR_WHITE);
         for (uint32_t i = 0; i < env_path.size; ++i) {
-            sh_text("  ["); u_put_u32(i, U_COLOR_YELLOW); sh_text("] @ ");
-            u_put_hex((uint32_t)(uintptr_t)env_path.items[i], U_COLOR_BLUE);
+            sh_text("  ["); sh_put_u32(i, U_COLOR_YELLOW); sh_text("] @ ");
+            sh_put_hex((uint32_t)(uintptr_t)env_path.items[i], U_COLOR_BLUE);
             sh_text(" -> "); sh_text_color(env_path.items[i], U_COLOR_WHITE);
             sh_putc('\n', U_COLOR_WHITE);
         }
@@ -663,9 +707,23 @@ static void execute_line(char *raw_line, uint32_t depth) {
             argv[argc++] = bg_flag;
         }
 
-        /* Built-ins (single stage only) */
+        /* Built-ins (single stage, or read-only built-in as pipeline source) */
         if (stage_cnt == 1u && !background && handle_builtin(argc, argv, depth))
             break;
+        if (stage_cnt > 1u && si == 0 && !background &&
+            (u_streq(argv[0], "help") || u_streq(argv[0], "history") ||
+             u_streq(argv[0], "pathdump") || (u_streq(argv[0], "export") && argc == 1u))) {
+            sh_cap_cap = 4096u;
+            sh_cap_len = 0;
+            sh_cap_buf = (uint8_t *)umalloc(sh_cap_cap);
+            if (!sh_cap_buf) { sh_cap_cap = 0; break; }
+            (void)handle_builtin(argc, argv, depth);
+            pipe_data = sh_cap_buf;
+            pipe_len = sh_cap_len;
+            sh_cap_buf = NULL;
+            sh_cap_len = sh_cap_cap = 0;
+            continue;
+        }
 
         /* Direct .sh script execution (Bonus III.5) */
         if (stage_cnt == 1u && u_strends(argv[0], ".sh")) {
@@ -719,8 +777,12 @@ static void execute_line(char *raw_line, uint32_t depth) {
         /* Blocking waitpid (Book 4.3.6 + Bonus IV.4)! */
         int32_t exit_code = 0;
         if (capture) {
-            uint32_t cap_sz = 131072u; /* 128 KiB dynamic pipe capture */
+            uint32_t cap_sz = 524288u; /* 512 KiB dynamic pipe capture */
             uint8_t *out_buf = (uint8_t *)umalloc(cap_sz);
+            if (!out_buf) {
+                cap_sz = 131072u;
+                out_buf = (uint8_t *)umalloc(cap_sz);
+            }
             struct UserPipeCapture cap = { .buf = out_buf, .capacity = out_buf ? cap_sz : 0u, .out_len = 0 };
             (void)user_syscall(SYS_WAITPID, (uint32_t)child_pid, (uintptr_t)&exit_code, (uintptr_t)&cap);
             if (is_last) {
@@ -739,9 +801,16 @@ static void execute_line(char *raw_line, uint32_t depth) {
 }
 
 /* ============================================================================
- *  7. Interactive Shell Main Loop (History, Scrollback, Tab, Prompt)
+ *  7. Interactive Shell Main Loop (History, Scrollback, Tab, Arrow Line Editor)
  * ============================================================================ */
-static void redraw_input(char *line, uint32_t *cur_len, const char *replacement) {
+static void move_cursor_steps(int32_t delta) {
+    while (delta < 0) { sh_putc('\x02', U_COLOR_WHITE); ++delta; }
+    while (delta > 0) { sh_putc('\x06', U_COLOR_WHITE); --delta; }
+}
+
+static void redraw_input(char *line, uint32_t *cur_len, uint32_t *cur_pos, const char *replacement) {
+    if (*cur_pos < *cur_len)
+        move_cursor_steps((int32_t)(*cur_len - *cur_pos));
     while (*cur_len > 0) {
         sh_putc('\b', U_COLOR_WHITE);
         (*cur_len)--;
@@ -751,6 +820,7 @@ static void redraw_input(char *line, uint32_t *cur_len, const char *replacement)
     memcpy(line, replacement, n);
     line[n] = '\0';
     *cur_len = n;
+    *cur_pos = n;
     if (n > 0) sh_puts_color(line, n, U_COLOR_WHITE);
 }
 
@@ -767,6 +837,7 @@ int main(int argc, char **argv) {
     for (;;) {
         print_prompt();
         uint32_t len = 0;
+        uint32_t cursor = 0;
         line[0] = '\0';
         int32_t hist_cursor = (int32_t)hist_size;
 
@@ -791,46 +862,107 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            /* Full Line Editor Navigation: Left / Right / Home / End */
+            if (ev.key == USER_KEY_LEFT) {
+                if (cursor > 0) {
+                    --cursor;
+                    sh_putc('\x02', U_COLOR_WHITE);
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_RIGHT) {
+                if (cursor < len) {
+                    ++cursor;
+                    sh_putc('\x06', U_COLOR_WHITE);
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_HOME) {
+                if (cursor > 0) {
+                    move_cursor_steps(-(int32_t)cursor);
+                    cursor = 0;
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_END) {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
+                continue;
+            }
+
             /* History navigation: Up / Down arrows */
             if (ev.key == USER_KEY_UP) {
                 if (hist_size > 0 && hist_cursor > 0) {
                     hist_cursor--;
-                    redraw_input(line, &len, hist_items[hist_cursor]);
+                    redraw_input(line, &len, &cursor, hist_items[hist_cursor]);
                 }
                 continue;
             }
             if (ev.key == USER_KEY_DOWN) {
                 if (hist_cursor < (int32_t)hist_size) {
                     hist_cursor++;
-                    if (hist_cursor == (int32_t)hist_size) redraw_input(line, &len, "");
-                    else redraw_input(line, &len, hist_items[hist_cursor]);
+                    if (hist_cursor == (int32_t)hist_size) redraw_input(line, &len, &cursor, "");
+                    else redraw_input(line, &len, &cursor, hist_items[hist_cursor]);
                 }
                 continue;
             }
 
             /* Tab autocomplete */
             if (ev.key == USER_KEY_TAB) {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
                 handle_tab_autocomplete(line, &len);
+                cursor = len;
                 continue;
             }
 
             char c = (char)ev.character;
             if (ev.key == USER_KEY_ENTER || c == '\n') {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
                 sh_putc('\n', U_COLOR_WHITE);
                 break;
             }
             if (ev.key == USER_KEY_BACKSPACE || c == '\b') {
-                if (len > 0) {
+                if (cursor > 0) {
+                    --cursor;
+                    sh_putc('\x02', U_COLOR_WHITE);
+                    memmove(line + cursor, line + cursor + 1u, len - cursor);
                     --len;
                     line[len] = '\0';
-                    sh_putc('\b', U_COLOR_WHITE);
+                    uint32_t tail = len - cursor;
+                    if (tail > 0) sh_puts_color(line + cursor, tail, U_COLOR_WHITE);
+                    sh_putc(' ', U_COLOR_WHITE);
+                    move_cursor_steps(-(int32_t)(tail + 1u));
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_DELETE) {
+                if (cursor < len) {
+                    memmove(line + cursor, line + cursor + 1u, len - cursor);
+                    --len;
+                    line[len] = '\0';
+                    uint32_t tail = len - cursor;
+                    if (tail > 0) sh_puts_color(line + cursor, tail, U_COLOR_WHITE);
+                    sh_putc(' ', U_COLOR_WHITE);
+                    move_cursor_steps(-(int32_t)(tail + 1u));
                 }
                 continue;
             }
             if (c >= 0x20 && c <= 0x7E && len + 1u < LINE_CAP) {
-                line[len++] = c;
-                line[len] = '\0';
-                sh_putc(c, U_COLOR_WHITE);
+                memmove(line + cursor + 1u, line + cursor, len - cursor + 1u);
+                line[cursor] = c;
+                ++len;
+                ++cursor;
+                uint32_t tail = len - cursor;
+                sh_puts_color(line + cursor - 1u, tail + 1u, U_COLOR_WHITE);
+                if (tail > 0) move_cursor_steps(-(int32_t)tail);
             }
         }
 
