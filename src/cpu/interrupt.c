@@ -82,7 +82,7 @@ void activate_keyboard_interrupt(void) {
 
 /*
  * activate_timer_interrupt: Configures PIT Channel 0 in square-wave mode at
- * PIT_TIMER_FREQUENCY (1000 Hz) by writing the 16-bit divisor (low/high byte)
+ * PIT_TIMER_FREQUENCY (100 Hz) by writing the 16-bit divisor (low/high byte)
  * to port 0x40, then unmasks IRQ0 on PIC1 for preemptive multitasking ticks.
  */
 void activate_timer_interrupt(void) {
@@ -159,7 +159,7 @@ uint32_t main_interrupt_handler(struct InterruptFrame frame) {
     } else if (frame.int_number == PIC1_OFFSET + IRQ_KEYBOARD) {
         keyboard_isr();
         if (keyboard_consume_ctrl_c()) {
-            /* If a parent (e.g. shell) is blocked waiting on a foreground child, kill that child! */
+            /* Walk waiting_on_pid chain to kill the leaf foreground child process */
             uint32_t victim_pid = 0;
             for (uint32_t i = 0; i < PROCESS_COUNT_MAX; ++i) {
                 if (_process_list[i].metadata.state == PROCESS_STATE_BLOCKED &&
@@ -167,6 +167,12 @@ uint32_t main_interrupt_handler(struct InterruptFrame frame) {
                     victim_pid = _process_list[i].metadata.waiting_on_pid;
                     break;
                 }
+            }
+            for (uint32_t hop = 0; victim_pid != 0 && hop < PROCESS_COUNT_MAX; ++hop) {
+                struct ProcessControlBlock *vp = process_find_by_pid(victim_pid);
+                if (!vp || vp->metadata.state != PROCESS_STATE_BLOCKED || vp->metadata.waiting_on_pid == 0)
+                    break;
+                victim_pid = vp->metadata.waiting_on_pid;
             }
             if (victim_pid != 0) {
                 struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
@@ -218,15 +224,15 @@ uint32_t main_interrupt_handler(struct InterruptFrame frame) {
                 int32_t *status_ptr = (int32_t *)(uintptr_t)frame.cpu.general.ecx;
                 struct UserPipeCapture *cap_ptr = (struct UserPipeCapture *)(uintptr_t)frame.cpu.general.edx;
                 if (!cur) return (uint32_t)-1;
-                if (status_ptr && !paging_user_buffer(status_ptr, sizeof(int32_t))) return (uint32_t)-1;
-                if (cap_ptr && !paging_user_buffer(cap_ptr, sizeof(*cap_ptr))) return (uint32_t)-1;
+                if (status_ptr && !paging_user_buffer_write(status_ptr, sizeof(int32_t))) return (uint32_t)-1;
+                if (cap_ptr && !paging_user_buffer_write(cap_ptr, sizeof(*cap_ptr))) return (uint32_t)-1;
 
                 void *dst_buf = NULL;
                 uint32_t dst_cap = 0;
                 if (cap_ptr) {
                     dst_buf = cap_ptr->buf;
                     dst_cap = cap_ptr->capacity;
-                    if (dst_cap > 0 && !paging_user_buffer(dst_buf, dst_cap)) return (uint32_t)-1;
+                    if (dst_cap > 0 && !paging_user_buffer_write(dst_buf, dst_cap)) return (uint32_t)-1;
                 }
 
                 int32_t status = 0;

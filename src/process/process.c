@@ -62,6 +62,21 @@ static bool pcb_track_page(struct ProcessControlBlock *pcb, void *vaddr) {
     return true;
 }
 
+static void pcb_untrack_page(struct ProcessControlBlock *pcb, void *vaddr) {
+    struct ProcessPageNode **pp = &pcb->memory.page_list_head;
+    while (*pp) {
+        if ((*pp)->vaddr == vaddr) {
+            struct ProcessPageNode *victim = *pp;
+            *pp = victim->next;
+            kfree(victim);
+            if (pcb->memory.page_frame_used_count > 0)
+                pcb->memory.page_frame_used_count--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
 static void pcb_free_page_list(struct ProcessControlBlock *pcb) {
     struct ProcessPageNode *cur = pcb->memory.page_list_head;
     while (cur) {
@@ -110,35 +125,56 @@ void process_stdout_write(struct ProcessControlBlock *pcb, const char *data, uin
 
 /*
  * process_sbrk: Implements SYS_SBRK for user-space `umalloc`. Moves `heap_break`
- * up/down while staying below the user stack guard, reserving new pages lazily
- * as DEMAND_ZERO so physical RAM is only consumed when the heap is touched.
+ * up/down below the user stack guard, reserving new pages lazily as DEMAND_ZERO
+ * (with rollback on failure) and unmapping freed pages when shrinking.
  */
 void *process_sbrk(struct ProcessControlBlock *pcb, int32_t increment) {
     if (!pcb || !pcb->context.page_directory_virtual_addr)
         return (void *)(uintptr_t)-1;
     uint32_t old_brk = pcb->memory.heap_break;
     if (increment == 0) return (void *)(uintptr_t)old_brk;
+    struct PageDirectory *pd = pcb->context.page_directory_virtual_addr;
     if (increment < 0) {
-        uint32_t dec = (uint32_t)(-increment);
+        uint32_t dec = 0u - (uint32_t)increment;
         if (dec > old_brk - pcb->memory.heap_start)
             return (void *)(uintptr_t)-1;
-        pcb->memory.heap_break = old_brk - dec;
+        uint32_t new_brk = old_brk - dec;
+        uint32_t old_page_end = (old_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
+        uint32_t new_page_end = (new_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
+        for (uint32_t addr = new_page_end; addr < old_page_end; addr += PAGE_FRAME_SIZE) {
+            void *va = (void *)(uintptr_t)addr;
+            (void)paging_free_user_page_frame(pd, va);
+            pcb_untrack_page(pcb, va);
+        }
+        pcb->memory.heap_break = new_brk;
         return (void *)(uintptr_t)old_brk;
     }
     uint32_t inc = (uint32_t)increment;
     uint32_t stack_guard = USER_STACK_TOP - (USER_STACK_PAGES + 16u) * PAGE_FRAME_SIZE;
-    if (inc > stack_guard - old_brk)
+    if (old_brk > stack_guard || inc > stack_guard - old_brk)
         return (void *)(uintptr_t)-1;
     uint32_t new_brk = old_brk + inc;
 
     uint32_t old_page_end = (old_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
     uint32_t new_page_end = (new_brk + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
-    struct PageDirectory *pd = pcb->context.page_directory_virtual_addr;
 
     for (uint32_t addr = old_page_end; addr < new_page_end; addr += PAGE_FRAME_SIZE) {
-        if (!paging_reserve_user_demand_page(pd, (void *)(uintptr_t)addr))
+        void *va = (void *)(uintptr_t)addr;
+        if (!paging_reserve_user_demand_page(pd, va)) {
+            for (uint32_t rb = old_page_end; rb < addr; rb += PAGE_FRAME_SIZE) {
+                (void)paging_free_user_page_frame(pd, (void *)(uintptr_t)rb);
+                pcb_untrack_page(pcb, (void *)(uintptr_t)rb);
+            }
             return (void *)(uintptr_t)-1;
-        (void)pcb_track_page(pcb, (void *)(uintptr_t)addr);
+        }
+        if (!pcb_track_page(pcb, va)) {
+            (void)paging_free_user_page_frame(pd, va);
+            for (uint32_t rb = old_page_end; rb < addr; rb += PAGE_FRAME_SIZE) {
+                (void)paging_free_user_page_frame(pd, (void *)(uintptr_t)rb);
+                pcb_untrack_page(pcb, (void *)(uintptr_t)rb);
+            }
+            return (void *)(uintptr_t)-1;
+        }
     }
     pcb->memory.heap_break = new_brk;
     return (void *)(uintptr_t)old_brk;
@@ -170,8 +206,9 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
         const struct MXEFSection *s = &hdr.sections[i];
         if ((s->vaddr & (PAGE_FRAME_SIZE - 1u)) != 0 ||
             s->vaddr < USER_IMAGE_BASE ||
+            s->vaddr >= hdr.image_end ||
             s->mem_size == 0 ||
-            s->vaddr + s->mem_size > hdr.image_end) {
+            s->mem_size > hdr.image_end - s->vaddr) {
             return PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT;
         }
         uint32_t aligned_mem = (s->mem_size + PAGE_FRAME_SIZE - 1u) & ~(PAGE_FRAME_SIZE - 1u);
@@ -186,7 +223,9 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
                     return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
             }
         } else {
-            if (s->file_offset + s->file_size > file_size || s->file_size > aligned_mem)
+            if (s->file_offset > file_size ||
+                s->file_size > file_size - s->file_offset ||
+                s->file_size > aligned_mem)
                 return PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT;
             /* Allocate eager pages, copy section bytes from MariFS, then apply RO if !writable */
             for (uint32_t off = 0; off < aligned_mem; off += PAGE_FRAME_SIZE) {
@@ -202,7 +241,8 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
                 /* Hardware write-protection for .text and .rodata (CR0.WP=1 + PTE.RW=0)! */
                 for (uint32_t off = 0; off < aligned_mem; off += PAGE_FRAME_SIZE) {
                     void *va = (void *)(uintptr_t)(s->vaddr + off);
-                    (void)paging_set_user_page_readonly(new_pd, va);
+                    if (!paging_set_user_page_readonly(new_pd, va))
+                        return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
                 }
             }
         }
@@ -292,6 +332,7 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
     char *kargs[USER_EXEC_MAX_ARGS];
     uint32_t karg_lens[USER_EXEC_MAX_ARGS];
     uint32_t actual_argc = 0;
+    uint32_t argv_bytes = 0;
     if (argc > 0 && argv != NULL) {
         for (uint32_t i = 0; i < argc; ++i) {
             const char *s = argv[i];
@@ -306,6 +347,7 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
             memcpy(kargs[actual_argc], s, slen);
             kargs[actual_argc][slen] = '\0';
             karg_lens[actual_argc] = slen + 1u;
+            argv_bytes += slen + 1u;
             ++actual_argc;
         }
     } else {
@@ -313,7 +355,12 @@ int32_t process_create_user_process_ex(struct MariFSRequest request,
         if (!kargs[0]) return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
         memcpy(kargs[0], name_copy, nlen + 1u);
         karg_lens[0] = nlen + 1u;
+        argv_bytes = nlen + 1u;
         actual_argc = 1;
+    }
+    if (argv_bytes + (actual_argc + 4u) * 4u + 16u > (USER_STACK_PAGES - 1u) * PAGE_FRAME_SIZE) {
+        for (uint32_t j = 0; j < actual_argc; ++j) kfree(kargs[j]);
+        return PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY;
     }
 
     uint8_t *kstdin = NULL;

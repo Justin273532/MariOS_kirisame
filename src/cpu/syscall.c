@@ -36,20 +36,23 @@ static bool user_request(uint32_t address, struct MariFSRequest *request, char n
 /*
  * syscall_dispatch: Executes non-blocking INT 0x30 system calls from Ring 3.
  * Register convention: EAX=service, EBX=arg1 (b), ECX=arg2 (c), EDX=arg3 (d).
- * Every user-provided pointer is validated with `paging_user_buffer()` before
- * dereferencing. Covers MariFS CRUD/B+Tree, terminal/VBE/VGA I/O, process exec/
- * kill/ps/sbrk, SB16 audio, mouse/keyboard, UDP networking, and GUI windows.
+ * Every user pointer is validated via `paging_user_buffer()`,
+ * `paging_user_buffer_write()`, or `paging_user_cstring()` before dereferencing.
+ * Covers MariFS CRUD/B+Tree, terminal/VBE/VGA I/O, process exec/kill/ps/sbrk,
+ * SB16 audio, mouse/keyboard, UDP networking, and GUI windows.
  */
 uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) {
     struct MariFSRequest request;
     char name[256];
     if (service <= SYS_DELETE) {
         if (!user_request(b, &request, name) ||
-            (c && !paging_user_buffer((void *)(uintptr_t)c, sizeof(int8_t)))) return (uint32_t)-1;
+            (c && !paging_user_buffer_write((void *)(uintptr_t)c, sizeof(int8_t)))) return (uint32_t)-1;
         uint32_t bytes = service == SYS_READ_DIRECTORY ? sizeof(struct MariFSEntry) : request.buffer_size;
-        bool buffer_needed = service == SYS_READ || service == SYS_READ_DIRECTORY ||
-            (service == SYS_WRITE && !request.is_directory);
-        if (buffer_needed && (bytes > DISK_SPACE || !paging_user_buffer(request.buf, bytes))) return (uint32_t)-1;
+        bool need_write = service == SYS_READ || service == SYS_READ_DIRECTORY;
+        bool need_read  = service == SYS_WRITE && !request.is_directory;
+        if ((need_write || need_read) && bytes > DISK_SPACE) return (uint32_t)-1;
+        if (need_write && !paging_user_buffer_write(request.buf, bytes)) return (uint32_t)-1;
+        if (need_read && !paging_user_buffer(request.buf, bytes)) return (uint32_t)-1;
         int8_t result;
         if (service == SYS_READ) result = marifs_read(request);
         else if (service == SYS_READ_DIRECTORY) result = marifs_read_directory(&request);
@@ -61,7 +64,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
 
     switch (service) {
         case SYS_GETCHAR: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, 1)) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, 1)) return (uint32_t)-1;
             struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
             uint32_t cur_pid = cur ? cur->metadata.pid : 0;
             if (vga_is_graphics_mode() && vga_get_owner_pid() != cur_pid) {
@@ -101,11 +104,11 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             keyboard_state_activate();
             return 0;
         case SYS_LIST:
-            if (!paging_user_buffer((void *)(uintptr_t)d, sizeof(struct MariFSDirItem))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)d, sizeof(struct MariFSDirItem))) return (uint32_t)-1;
             return (uint32_t)(int32_t)marifs_list(b, c, (void *)(uintptr_t)d);
         case SYS_LOOKUP:
             if (!user_request(b, &request, name) ||
-                !paging_user_buffer((void *)(uintptr_t)c, sizeof(struct MariFSDirItem))) return (uint32_t)-1;
+                !paging_user_buffer_write((void *)(uintptr_t)c, sizeof(struct MariFSDirItem))) return (uint32_t)-1;
             return (uint32_t)(int32_t)marifs_lookup(request, (void *)(uintptr_t)c);
         case SYS_MOVE: {
             struct MariFSRequest destination;
@@ -115,14 +118,14 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
                                                   destination.name, destination.name_len);
         }
         case SYS_MEMORY_STATS: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct PagingStatistics))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct PagingStatistics))) return (uint32_t)-1;
             struct PagingStatistics value = paging_statistics();
             memcpy((void *)(uintptr_t)b, &value, sizeof(value));
             return 0;
         }
         case SYS_EXEC: {
             if (!user_request(b, &request, name) ||
-                (c && !paging_user_buffer((void *)(uintptr_t)c, sizeof(int32_t)))) return (uint32_t)-1;
+                (c && !paging_user_buffer_write((void *)(uintptr_t)c, sizeof(int32_t)))) return (uint32_t)-1;
             int32_t ret = process_create_user_process(request);
             if (c) *(int32_t *)(uintptr_t)c = ret;
             return (uint32_t)ret;
@@ -137,7 +140,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         case SYS_PS: {
             if (!c || c > PROCESS_COUNT_MAX) return (uint32_t)-1;
             uint32_t bytes = c * sizeof(struct UserProcessInfo);
-            if (!paging_user_buffer((void *)(uintptr_t)b, bytes)) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, bytes)) return (uint32_t)-1;
             struct UserProcessInfo *out = (struct UserProcessInfo *)(uintptr_t)b;
             uint32_t count = 0;
             for (uint32_t i = 0; i < PROCESS_COUNT_MAX && count < c; ++i) {
@@ -153,7 +156,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             return count;
         }
         case SYS_GET_TIME: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct CMOSTime))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct CMOSTime))) return (uint32_t)-1;
             struct CMOSTime now;
             cmos_read_time(&now);
             memcpy((void *)(uintptr_t)b, &now, sizeof(now));
@@ -166,6 +169,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             uint8_t fg  = (uint8_t)(d & 0x0Fu);
             uint8_t bg  = (uint8_t)((d >> 4) & 0x0Fu);
             uint32_t max_h = vbe_is_active() ? VBE_TERM_ROWS : FRAMEBUFFER_HEIGHT;
+            if (row == 0xFFu) row = (uint8_t)(max_h - 1u);
             if (row >= max_h || col >= FRAMEBUFFER_WIDTH ||
                 len > FRAMEBUFFER_WIDTH - col || !paging_user_buffer((void *)(uintptr_t)b, len))
                 return (uint32_t)-1;
@@ -181,7 +185,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         case SYS_GET_TICKS:
             return pit_tick_count;
         case SYS_READ_KEY: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct UserKeyEvent))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct UserKeyEvent))) return (uint32_t)-1;
             struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
             uint32_t cur_pid = cur ? cur->metadata.pid : 0;
             if (vga_is_graphics_mode() && vga_get_owner_pid() != cur_pid) return 0;
@@ -276,7 +280,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         }
         case SYS_WAD_READ: {
             if (d == 0) return 0;
-            if (!paging_user_buffer((void *)(uintptr_t)c, d)) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)c, d)) return (uint32_t)-1;
             /* Primary: stream directly from /doom1.wad in MariFS! */
             struct MariFSRequest wreq = {
                 .buf = NULL, .name = "doom1.wad", .name_len = 9,
@@ -296,13 +300,13 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             if (!paging_user_buffer((void *)(uintptr_t)c, sizeof(req))) return (uint32_t)-1;
             memcpy(&req, (void *)(uintptr_t)c, sizeof(req));
             if (req.length == 0) return 0;
-            if (!paging_user_buffer(req.buf, req.length)) return (uint32_t)-1;
+            if (!paging_user_buffer_write(req.buf, req.length)) return (uint32_t)-1;
             int32_t got = marifs_read_offset(b, req.offset, req.buf, req.length);
             return got >= 0 ? (uint32_t)got : (uint32_t)-1;
         }
         case SYS_FS_BTREE_FIND: {
             if (!c || c > MARIFS_MAX_NAME_LEN || !paging_user_buffer((void *)(uintptr_t)b, c) ||
-                !paging_user_buffer((void *)(uintptr_t)d, sizeof(struct UserBTreeFindResult)))
+                !paging_user_buffer_write((void *)(uintptr_t)d, sizeof(struct UserBTreeFindResult)))
                 return (uint32_t)-1;
             char qname[64];
             memcpy(qname, (void *)(uintptr_t)b, c);
@@ -323,7 +327,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             return cnt;
         }
         case SYS_FS_INFO: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct MariFSInfo))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct MariFSInfo))) return (uint32_t)-1;
             struct MariFSInfo info;
             marifs_get_info(&info);
             memcpy((void *)(uintptr_t)b, &info, sizeof(info));
@@ -335,7 +339,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             return (uint32_t)(uintptr_t)process_sbrk(cur, (int32_t)b);
         }
         case SYS_KHEAP_STATS: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct UserKHeapStats))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct UserKHeapStats))) return (uint32_t)-1;
             struct KHeapStats st;
             kheap_get_stats(&st);
             memcpy((void *)(uintptr_t)b, &st, sizeof(st));
@@ -354,7 +358,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
                 if (!paging_user_buffer(ureq.argv, argc * sizeof(const char *))) return (uint32_t)-1;
                 for (uint32_t i = 0; i < argc; ++i) {
                     const char *p = ureq.argv[i];
-                    if (!p || !paging_user_buffer(p, 1u)) return (uint32_t)-1;
+                    if (!p || !paging_user_cstring(p, 255u, NULL)) return (uint32_t)-1;
                     argv_ptrs[i] = p;
                 }
             }
@@ -388,7 +392,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         }
         case SYS_READ_STDIN: {
             struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
-            if (!cur || !paging_user_buffer((void *)(uintptr_t)b, c)) return (uint32_t)-1;
+            if (!cur || !paging_user_buffer_write((void *)(uintptr_t)b, c)) return (uint32_t)-1;
             if (!cur->io.stdin_buf || cur->io.stdin_pos >= cur->io.stdin_len) return 0;
             uint32_t avail = cur->io.stdin_len - cur->io.stdin_pos;
             uint32_t take = c < avail ? c : avail;
@@ -400,7 +404,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             framebuffer_clear();
             return 0;
         case SYS_SET_WALLPAPER: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, 1u)) return (uint32_t)-1;
+            if (!paging_user_cstring((const char *)(uintptr_t)b, MARIFS_MAX_NAME_LEN, NULL)) return (uint32_t)-1;
             const char *wname = (const char *)(uintptr_t)b;
             if (!vbe_load_wallpaper_from_fs(wname)) return (uint32_t)-1;
             vbe_term_redraw_all();
@@ -423,7 +427,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             speaker_play_tone(b, c);
             return 0;
         case SYS_MOUSE_STATE: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct UserMouseState))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct UserMouseState))) return (uint32_t)-1;
             struct MouseState ms;
             mouse_get_state(&ms);
             struct UserMouseState ums = {
@@ -437,7 +441,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             return 0;
         }
         case SYS_NET_INFO: {
-            if (!paging_user_buffer((void *)(uintptr_t)b, sizeof(struct UserNetInfo))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)b, sizeof(struct UserNetInfo))) return (uint32_t)-1;
             net_poll();
             struct UserNetInfo ni;
             net_get_info(&ni);
@@ -456,7 +460,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
             return net_udp_send(pkt.ip, pkt.src_port, pkt.dst_port, pkt.data, pkt.length) ? 0u : (uint32_t)-1;
         }
         case SYS_UDP_RECV: {
-            if (!paging_user_buffer((void *)(uintptr_t)c, sizeof(struct UserUDPPacket))) return (uint32_t)-1;
+            if (!paging_user_buffer_write((void *)(uintptr_t)c, sizeof(struct UserUDPPacket))) return (uint32_t)-1;
             struct UserUDPPacket pkt;
             int32_t r = net_udp_recv((uint16_t)b, &pkt);
             if (r == 1) memcpy((void *)(uintptr_t)c, &pkt, sizeof(pkt));
@@ -473,7 +477,11 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         }
         case SYS_WIN_PRESENT: {
             struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
-            if (!cur || !paging_user_buffer((void *)(uintptr_t)c, 1u)) return (uint32_t)-1;
+            uint32_t ww = 0, wh = 0;
+            if (!cur || !compositor_get_window_dims(cur->metadata.pid, (int32_t)b, &ww, &wh))
+                return (uint32_t)-1;
+            if (!paging_user_buffer((void *)(uintptr_t)c, ww * wh * sizeof(uint32_t)))
+                return (uint32_t)-1;
             return compositor_present_window(cur->metadata.pid, (int32_t)b, (const uint32_t *)(uintptr_t)c) ? 0u : (uint32_t)-1;
         }
         case SYS_WIN_DESTROY: {
@@ -483,7 +491,7 @@ uint32_t syscall_dispatch(uint32_t service, uint32_t b, uint32_t c, uint32_t d) 
         }
         case SYS_WIN_POLL_EVENT: {
             struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
-            if (!cur || !paging_user_buffer((void *)(uintptr_t)c, sizeof(struct UserWinEvent))) return (uint32_t)-1;
+            if (!cur || !paging_user_buffer_write((void *)(uintptr_t)c, sizeof(struct UserWinEvent))) return (uint32_t)-1;
             struct UserWinEvent ev;
             bool ok = compositor_poll_event(cur->metadata.pid, (int32_t)b, &ev);
             if (ok) memcpy((void *)(uintptr_t)c, &ev, sizeof(ev));
