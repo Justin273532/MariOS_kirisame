@@ -35,11 +35,16 @@ static struct UHeapBlock *uheap_grow(uint32_t payload_need) {
 
     if (!uheap_head) {
         uheap_head = blk;
-    } else {
-        struct UHeapBlock *cur = uheap_head;
-        while (cur->next) cur = cur->next;
-        cur->next = blk;
+        return blk;
     }
+    struct UHeapBlock *cur = uheap_head;
+    while (cur->next) cur = cur->next;
+    uint8_t *cur_end = (uint8_t *)(cur + 1) + cur->size;
+    if (cur->is_free && cur_end == (uint8_t *)blk) {
+        cur->size += sizeof(struct UHeapBlock) + blk->size;
+        return cur;
+    }
+    cur->next = blk;
     return blk;
 }
 
