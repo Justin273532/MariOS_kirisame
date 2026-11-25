@@ -265,9 +265,11 @@ FILE *fopen(const char *path, const char *mode) {
         uint32_t existing_len = 0;
         struct MariFSDirItem item;
         if (want_append && marifs_lookup_in_doom(base, &item)) {
+            if (item.size > DOOM_MAX_FWRITE) return NULL;
             existing_len = item.size;
             while (init_cap < existing_len + 4096u && init_cap < DOOM_MAX_FWRITE)
                 init_cap *= 2u;
+            if (init_cap < existing_len) init_cap = DOOM_MAX_FWRITE;
         }
         uint8_t *buf = (uint8_t *)malloc(init_cap);
         if (!buf) return NULL;
@@ -810,7 +812,7 @@ int sscanf(const char *str, const char *fmt, ...) {
         while (*f == 'l' || *f == 'h') ++f;
         if (*f == 'd' || *f == 'i' || *f == 'x' || *f == 'u') {
             char *end = NULL;
-            int base = (*f == 'x') ? 16 : 10;
+            int base = (*f == 'x') ? 16 : (*f == 'i' ? 0 : 10);
             long v = strtol(s, &end, base);
             if (end == s) break;
             *va_arg(ap, int *) = (int)v;

@@ -36,7 +36,12 @@ static bool match_atom(const char *pat, uint32_t *adv, char ch) {
     return ch == pat[0];
 }
 
-static bool match_here(const char *pat, const char *text) {
+#define REGEX_MAX_DEPTH  128u
+#define REGEX_STEP_BUDGET 50000u
+
+static bool match_here(const char *pat, const char *text, uint32_t depth, uint32_t *budget) {
+    if (depth >= REGEX_MAX_DEPTH || *budget == 0) return false;
+    (*budget)--;
     if (pat[0] == '\0') return true;
     if (pat[0] == '$' && pat[1] == '\0') return text[0] == '\0';
 
@@ -52,44 +57,45 @@ static bool match_here(const char *pat, const char *text) {
     char quant = pat[adv];
     if (quant == '*') {
         /* 0 or more matches */
-        if (match_here(pat + adv + 1, text)) return true;
+        if (match_here(pat + adv + 1, text, depth + 1u, budget)) return true;
         uint32_t dummy = 0;
-        while (*text && match_atom(pat, &dummy, *text)) {
+        while (*text && *budget > 0 && match_atom(pat, &dummy, *text)) {
             ++text;
-            if (match_here(pat + adv + 1, text)) return true;
+            if (match_here(pat + adv + 1, text, depth + 1u, budget)) return true;
         }
         return false;
     }
     if (quant == '+') {
         /* 1 or more matches */
         uint32_t dummy = 0;
-        while (*text && match_atom(pat, &dummy, *text)) {
+        while (*text && *budget > 0 && match_atom(pat, &dummy, *text)) {
             ++text;
-            if (match_here(pat + adv + 1, text)) return true;
+            if (match_here(pat + adv + 1, text, depth + 1u, budget)) return true;
         }
         return false;
     }
     if (quant == '?') {
         /* 0 or 1 match */
-        if (match_here(pat + adv + 1, text)) return true;
+        if (match_here(pat + adv + 1, text, depth + 1u, budget)) return true;
         uint32_t dummy = 0;
         if (*text && match_atom(pat, &dummy, *text))
-            return match_here(pat + adv + 1, text + 1);
+            return match_here(pat + adv + 1, text + 1, depth + 1u, budget);
         return false;
     }
     if (*text) {
         uint32_t dummy = 0;
         if (match_atom(pat, &dummy, *text))
-            return match_here(pat + adv, text + 1);
+            return match_here(pat + adv, text + 1, depth + 1u, budget);
     }
     return false;
 }
 
 static bool regex_match_line(const char *pattern, const char *line) {
-    if (pattern[0] == '^') return match_here(pattern + 1, line);
+    uint32_t budget = REGEX_STEP_BUDGET;
+    if (pattern[0] == '^') return match_here(pattern + 1, line, 0, &budget);
     do {
-        if (match_here(pattern, line)) return true;
-    } while (*line++);
+        if (match_here(pattern, line, 0, &budget)) return true;
+    } while (*line++ && budget > 0);
     return false;
 }
 
