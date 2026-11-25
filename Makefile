@@ -74,7 +74,7 @@ disk:
 
 assets: $(OUTPUT_FOLDER)/marisa.bg $(OUTPUT_FOLDER)/waifu2.bg $(OUTPUT_FOLDER)/badapple.vid
 
-$(OUTPUT_FOLDER)/marisa.bg $(OUTPUT_FOLDER)/waifu2.bg: tools/make_assets.py assets/marisa.jpg mascot.jpg
+$(OUTPUT_FOLDER)/marisa.bg $(OUTPUT_FOLDER)/waifu2.bg: tools/make_assets.py assets/marisa.jpg assets/mascot.jpg
 	python3 tools/make_assets.py
 
 $(OUTPUT_FOLDER)/badapple.vid: tools/make_badapple.py assets/badapple.mp4 assets/badapple.m4a
