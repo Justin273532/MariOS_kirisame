@@ -21,7 +21,7 @@ void cmos_read_time(struct CMOSTime *time) {
     uint8_t sec, min, hour, day, month, year;
     uint8_t last_sec, last_min, last_hour, last_day, last_month, last_year;
 
-    while (cmos_update_in_progress()) {}
+    for (uint32_t g = 0; g < 100000u && cmos_update_in_progress(); ++g) {}
     sec   = cmos_read_register(CMOS_REG_SECONDS);
     min   = cmos_read_register(CMOS_REG_MINUTES);
     hour  = cmos_read_register(CMOS_REG_HOURS);
@@ -30,7 +30,7 @@ void cmos_read_time(struct CMOSTime *time) {
     year  = cmos_read_register(CMOS_REG_YEAR);
 
     /* Repeat until two consecutive reads match to avoid RTC rollover tearing. */
-    do {
+    for (uint32_t attempt = 0; attempt < 16u; ++attempt) {
         last_sec   = sec;
         last_min   = min;
         last_hour  = hour;
@@ -38,15 +38,17 @@ void cmos_read_time(struct CMOSTime *time) {
         last_month = month;
         last_year  = year;
 
-        while (cmos_update_in_progress()) {}
+        for (uint32_t g = 0; g < 100000u && cmos_update_in_progress(); ++g) {}
         sec   = cmos_read_register(CMOS_REG_SECONDS);
         min   = cmos_read_register(CMOS_REG_MINUTES);
         hour  = cmos_read_register(CMOS_REG_HOURS);
         day   = cmos_read_register(CMOS_REG_DAY);
         month = cmos_read_register(CMOS_REG_MONTH);
         year  = cmos_read_register(CMOS_REG_YEAR);
-    } while (sec != last_sec || min != last_min || hour != last_hour ||
-             day != last_day || month != last_month || year != last_year);
+        if (sec == last_sec && min == last_min && hour == last_hour &&
+            day == last_day && month == last_month && year == last_year)
+            break;
+    }
 
     uint8_t status_b = cmos_read_register(CMOS_REG_STATUS_B);
     bool is_pm = (hour & 0x80u) != 0;

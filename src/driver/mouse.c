@@ -200,7 +200,7 @@ void mouse_init(void) {
     mouse_y = (int32_t)(VBE_HEIGHT / 2u);
     mouse_wheel = 0;
     mouse_buttons = 0;
-    mouse_present = vmmouse_active || (ack == 0xFAu) || true;
+    mouse_present = vmmouse_active || (ack == 0xFAu);
 
     /* Unmask cascade IRQ2 on PIC1 and IRQ12 (bit 4) on PIC2 */
     out(PIC1_DATA, in(PIC1_DATA) & ~(1u << IRQ_CASCADE));

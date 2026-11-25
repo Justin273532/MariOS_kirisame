@@ -34,6 +34,17 @@ static uint8_t *rx_ring = NULL;
 static uint32_t rx_offset = 0;
 static uint8_t *tx_bufs = NULL; /* 4 * 2048 = 8 KiB = 2 frames */
 static uint8_t  tx_cur = 0;
+static bool     tx_used[RTL_TX_SLOTS];
+
+static uint32_t rtl_irq_save(void) {
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void rtl_irq_restore(uint32_t flags) {
+    __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+}
 
 /*
  * rtl8139_init: Discovers the Realtek RTL8139 NIC on PCI, enables bus mastering,
@@ -51,8 +62,15 @@ bool rtl8139_init(void) {
     if (!nic_iobase) return false;
 
     rx_ring = (uint8_t *)paging_alloc_kernel_frames(RTL_RX_ALLOC_PAGES);
+    if (!rx_ring) return false;
     tx_bufs = (uint8_t *)paging_alloc_kernel_frames(2u);
-    if (!rx_ring || !tx_bufs) return false;
+    if (!tx_bufs) {
+        paging_free_kernel_frames(rx_ring, RTL_RX_ALLOC_PAGES);
+        rx_ring = NULL;
+        return false;
+    }
+
+    uint32_t flags = rtl_irq_save();
 
     /* Power on & software reset */
     out((uint16_t)(nic_iobase + RTL_REG_CONFIG1), 0x00u);
@@ -78,6 +96,7 @@ bool rtl8139_init(void) {
 
     rx_offset = 0;
     tx_cur = 0;
+    memset(tx_used, 0, sizeof(tx_used));
     nic_present = true;
 
     /* Unmask NIC IRQ on PIC if valid */
@@ -87,6 +106,7 @@ bool rtl8139_init(void) {
         out(PIC1_DATA, in(PIC1_DATA) & ~(1u << IRQ_CASCADE));
         out(PIC2_DATA, in(PIC2_DATA) & ~(1u << (nic_irq - 8u)));
     }
+    rtl_irq_restore(flags);
     return true;
 }
 
@@ -99,7 +119,21 @@ void rtl8139_get_mac(uint8_t mac_out[6]) {
 bool rtl8139_send_frame(const void *frame, uint16_t length) {
     if (!nic_present || !frame || length == 0 || length > 1518u)
         return false;
+    uint32_t flags = rtl_irq_save();
     uint8_t slot = tx_cur;
+    if (tx_used[slot]) {
+        bool ready = false;
+        for (uint32_t i = 0; i < 100000u; ++i) {
+            if (in32((uint16_t)(nic_iobase + RTL_REG_TSD0 + slot * 4u)) & 0x2000u) {
+                ready = true;
+                break;
+            }
+        }
+        if (!ready) {
+            rtl_irq_restore(flags);
+            return false;
+        }
+    }
     tx_cur = (uint8_t)((tx_cur + 1u) & 3u);
 
     uint8_t *slot_buf = tx_bufs + (uint32_t)slot * RTL_TX_SLOT_SZ;
@@ -110,31 +144,39 @@ bool rtl8139_send_frame(const void *frame, uint16_t length) {
     uint32_t phys = paging_virt_to_phys(slot_buf);
     out32((uint16_t)(nic_iobase + RTL_REG_TSAD0 + slot * 4u), phys);
     out32((uint16_t)(nic_iobase + RTL_REG_TSD0 + slot * 4u), (uint32_t)send_len);
+    tx_used[slot] = true;
+    rtl_irq_restore(flags);
     return true;
 }
 
 /*
  * rtl8139_poll: Drains all received Ethernet frames from the 8 KiB RX ring
- * buffer, strips the 4-byte hardware CRC, passes them up to `net_handle_rx_frame()`,
- * and updates CAPR (Current Address of Packet Read) with 4-byte alignment.
+ * buffer with IRQs masked, validates packet length, strips the 4-byte hardware
+ * CRC, dispatches to `net_handle_rx_frame()`, and updates CAPR with 4-byte alignment.
  */
 void rtl8139_poll(void) {
     if (!nic_present) return;
+    uint32_t flags = rtl_irq_save();
     while ((in((uint16_t)(nic_iobase + RTL_REG_CMD)) & 0x01u) == 0) {
         const uint8_t *pkt = rx_ring + rx_offset;
         uint16_t status = (uint16_t)(pkt[0] | ((uint16_t)pkt[1] << 8));
         uint16_t pkt_len = (uint16_t)(pkt[2] | ((uint16_t)pkt[3] << 8));
 
-        if ((status & 0x01u) && pkt_len >= 18u && pkt_len <= 1522u) {
+        if (pkt_len < 4u || pkt_len > 1522u) {
+            rx_offset = 0;
+            out16((uint16_t)(nic_iobase + RTL_REG_CAPR), (uint16_t)(rx_offset - 16u));
+            break;
+        }
+
+        if ((status & 0x01u) && pkt_len >= 18u) {
             if (net_handle_rx_frame)
                 net_handle_rx_frame(pkt + 4u, (uint16_t)(pkt_len - 4u)); /* strip 4-byte CRC */
         }
 
-        rx_offset = (rx_offset + pkt_len + 4u + 3u) & ~3u;
-        if (rx_offset >= RTL_RX_BUF_SIZE)
-            rx_offset -= RTL_RX_BUF_SIZE;
+        rx_offset = ((rx_offset + pkt_len + 4u + 3u) & ~3u) % RTL_RX_BUF_SIZE;
         out16((uint16_t)(nic_iobase + RTL_REG_CAPR), (uint16_t)(rx_offset - 16u));
     }
+    rtl_irq_restore(flags);
 }
 
 void rtl8139_isr(void) {

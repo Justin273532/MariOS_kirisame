@@ -98,6 +98,8 @@ bool sb16_init(void) {
     dma_buf = (uint8_t *)paging_alloc_isa_dma_frames(1u);
     pcm_fifo = (uint8_t *)kmalloc(SB_FIFO_SIZE);
     if (!dma_buf || !pcm_fifo) {
+        if (dma_buf) { paging_free_kernel_frames(dma_buf, 1u); dma_buf = NULL; }
+        if (pcm_fifo) { kfree(pcm_fifo); pcm_fifo = NULL; }
         sb_present = false;
         return false;
     }

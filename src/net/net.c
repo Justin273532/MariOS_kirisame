@@ -216,6 +216,7 @@ void net_handle_rx_frame(const uint8_t *frame, uint16_t length) {
 
         uint16_t total_len = ntohs(ip->total_len);
         if (total_len > body_len) total_len = body_len;
+        if (total_len < ihl) return;
         const uint8_t *l4 = body + ihl;
         uint16_t l4_len = (uint16_t)(total_len - ihl);
 
@@ -309,10 +310,10 @@ bool net_udp_send(uint32_t dst_ip_be, uint16_t src_port, uint16_t dst_port,
     if (!payload || length > USER_UDP_MAX_PAYLOAD) return false;
     ++stat_udp_tx;
 
-    /* Local loopback (127.0.0.1 or own IP 10.0.2.15) delivers directly & also transmits on wire if NIC present */
+    /* Local loopback (127.0.0.1 or own IP 10.0.2.15) delivers directly without ARP spin */
     if (dst_ip_be == IPV4_BE(127, 0, 0, 1) || dst_ip_be == my_ip) {
         deliver_udp_local(my_ip, src_port, dst_port, (const uint8_t *)payload, length);
-        if (!rtl8139_is_present()) return true;
+        return true;
     }
 
     if (!rtl8139_is_present()) return false;
