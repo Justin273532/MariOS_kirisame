@@ -7,7 +7,7 @@
 #include "header/filesystem/marifs_btree.h"
 
 /* ============================================================================
- *  MariFS v1: Custom Extent-Based Non-EXT2 / Non-FAT32 Filesystem (16 MiB)
+ *  MariFS v1: Custom Extent-Based Non-EXT2 / Non-FAT32 Filesystem (64 MiB)
  *  with B+ Tree Indexing for O(log N) Lookup & Find
  * ============================================================================ */
 #define MARIFS_MAGIC_0           0x4952414Du /* "MARI" */
