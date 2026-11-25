@@ -35,6 +35,12 @@ static void heap_init(void) {
     heap_head->next = NULL;
 }
 
+/*
+ * First-fit heap allocator backing DOOM's zone memory inside a 12 MiB demand-zero
+ * BSS pool. Aligns requests to 16 bytes, walks `heap_head` for the first free
+ * block that fits, splits excess space when >= 32 B remain, and returns a pointer
+ * right past the `HeapBlock` header.
+ */
 void *malloc(size_t size) {
     if (size == 0) size = 1;
     size = (size + 15u) & ~15u;
@@ -225,6 +231,12 @@ static bool marifs_read_whole_file(uint32_t inode, uint8_t *dst, uint32_t len) {
     return true;
 }
 
+/*
+ * Opens a virtualized `FILE*` stream for DOOM. Read-only opens of `doom1.wad`
+ * bind directly to the kernel's `SYS_WAD_READ` streaming interface; all other
+ * files (configs and savegames) map to persistent files under `/doom/` in MariFS,
+ * buffered in RAM until `fclose()`.
+ */
 FILE *fopen(const char *path, const char *mode) {
     if (!path || !mode) return NULL;
     bool want_write = (strchr(mode, 'w') != NULL);
@@ -308,6 +320,12 @@ FILE *fopen(const char *path, const char *mode) {
     return fp;
 }
 
+/*
+ * Closes a DOOM `FILE*` handle. If opened for writing and modified (`dirty`),
+ * replaces the corresponding file inside MariFS `/doom/` via `SYS_DELETE` +
+ * `SYS_WRITE` so settings (`default.cfg`) and savegames persist across reboots,
+ * then frees its staging buffer and clears the pool slot.
+ */
 int fclose(FILE *fp) {
     if (!fp || fp == stdin || fp == stdout || fp == stderr) return 0;
     if (!fp->used) return 0;
@@ -357,6 +375,12 @@ int feof(FILE *fp) { return (!fp || fp->eof_flag) ? 1 : 0; }
 int ferror(FILE *fp) { (void)fp; return 0; }
 int fflush(FILE *fp) { (void)fp; return 0; }
 
+/*
+ * Reads `nmemb` items of `size` bytes from a DOOM stream. Regular `/doom/` files
+ * copy directly from memory; WAD reads check a 64 KiB aligned read-ahead cache
+ * first (bypassing cache on large reads >= 64 KiB) to avoid excessive ATA I/O
+ * during level and texture loading.
+ */
 size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp) {
     if (!ptr || !fp || !fp->used || size == 0 || nmemb == 0) return 0;
     size_t want = size * nmemb;
@@ -403,6 +427,12 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp) {
     return done / size;
 }
 
+/*
+ * Writes `nmemb` items of `size` bytes into a writable `/doom/` file's in-memory
+ * buffer, growing capacity geometrically up to `DOOM_MAX_FWRITE` (1 MiB) and
+ * marking the stream dirty for persistence on `fclose()`. Silently absorbs
+ * stdout/stderr writes while fullscreen graphics is active.
+ */
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp) {
     if (!ptr || size == 0 || nmemb == 0) return 0;
     if (fp == stdout || fp == stderr) return nmemb;
@@ -683,6 +713,12 @@ static void out_ch(char *buf, size_t size, size_t *pos, char c) {
     ++(*pos);
 }
 
+/*
+ * Minimal freestanding `vsnprintf` implementation supporting DOOM's HUD, lump
+ * names, and config serialization (`%s`, `%c`, `%d/%i/%u/%x/%X/%p`, width,
+ * precision, `-` left-align, and `0` zero-padding), always NUL-terminating `str`
+ * within `size` and returning the full untruncated character count.
+ */
 int vsnprintf(char *str, size_t size, const char *fmt, va_list ap) {
     size_t pos = 0;
     if (!str) size = 0;
@@ -837,6 +873,12 @@ int sscanf(const char *str, const char *fmt, ...) {
 /* ============================================================================
  *  4. Freestanding 64-bit Integer Division Helpers (for i386 -ffreestanding)
  * ============================================================================ */
+/*
+ * Software 64-bit unsigned integer division and remainder (`num / den`) for
+ * freestanding i386 builds where libgcc's 64-bit runtime helpers are omitted.
+ * Performs bitwise restoring long division across all 64 bits and optionally
+ * writes the remainder to `*rem_out`.
+ */
 uint64_t __udivmoddi4(uint64_t num, uint64_t den, uint64_t *rem_out) {
     uint64_t quot = 0, rem = 0;
     for (int i = 63; i >= 0; --i) {

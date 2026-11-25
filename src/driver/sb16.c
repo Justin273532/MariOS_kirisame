@@ -57,6 +57,12 @@ static bool dsp_reset(void) {
     return dsp_read(&resp) && resp == 0xAAu;
 }
 
+/*
+ * Refills one 2 KiB half (`half` = 0 or 1) of the 4 KiB ISA DMA double buffer
+ * from the 64 KiB software PCM ring buffer. Pops queued unsigned 8-bit samples
+ * and pads any remaining underrun bytes with `0x80` (digital silence) so the
+ * audio hardware never replays stale noise.
+ */
 static void fill_dma_half(uint8_t half) {
     if (!dma_buf || !pcm_fifo) return;
     uint8_t *dst = dma_buf + (uint32_t)half * SB_DMA_HALF;
@@ -90,6 +96,12 @@ static void setup_isa_dma_ch1(uint32_t phys_addr, uint16_t length_bytes) {
     out(0x0Au, 0x01u);                                    /* Unmask DMA channel 1 */
 }
 
+/*
+ * Detects and initializes the Sound Blaster 16 ISA audio card at base 0x220.
+ * Resets the DSP (expecting 0xAA), allocates a 4 KiB ISA-DMA-safe buffer below
+ * 16 MiB plus a 64 KiB software PCM FIFO, configures the mixer for IRQ 5 / DMA
+ * Channel 1 at full volume, and unmasks IRQ 5 on PIC1.
+ */
 bool sb16_init(void) {
     if (!dsp_reset()) {
         sb_present = false;
@@ -176,6 +188,11 @@ void sb16_stop(void) {
     __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
 }
 
+/*
+ * Appends up to `length` unsigned 8-bit PCM audio samples into the 64 KiB
+ * kernel software ring buffer with IRQs disabled so the ISR cannot race on
+ * `fifo_count`. Returns the number of bytes accepted (short write if full).
+ */
 uint32_t sb16_write_pcm(const uint8_t *samples, uint32_t length) {
     if (!sb_present || !sb_playing || !samples || !length) return 0;
     uint32_t flags;
@@ -195,6 +212,12 @@ uint32_t sb16_queued_bytes(void) {
     return fifo_count;
 }
 
+/*
+ * IRQ5 interrupt handler fired by the Sound Blaster 16 DSP after finishing each
+ * 2 KiB half-buffer. Reads `SB_DSP_STATUS` to acknowledge the 8-bit DSP IRQ,
+ * refills the just-completed DMA half while hardware plays the other half, flips
+ * `dma_half_idx`, and sends EOI to the PIC.
+ */
 void sb16_isr(void) {
     if (sb_present) {
         (void)in(SB_DSP_STATUS); /* Acknowledge 8-bit SB16 interrupt */

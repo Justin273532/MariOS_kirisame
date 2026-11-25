@@ -253,7 +253,12 @@ static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessContr
     return PROCESS_CREATE_SUCCESS;
 }
 
-/* Fallback loader for legacy USER_IMAGE_MAGIC raw binaries */
+/*
+ * Fallback executable loader for pre-MXEF flat `USER_IMAGE_MAGIC` binaries.
+ * Validates header bounds, eagerly loads file-backed pages starting at
+ * `USER_IMAGE_BASE`, reserves trailing `.bss` pages lazily as DEMAND_ZERO, and
+ * reports the entry point and initial page-aligned heap start.
+ */
 static int32_t load_legacy_image(struct PageDirectory *new_pd, struct ProcessControlBlock *new_pcb,
                                  uint32_t file_id, uint32_t file_size,
                                  uint32_t *out_entry, uint32_t *out_heap_start) {
@@ -586,6 +591,12 @@ int32_t process_reap_zombie(uint32_t child_pid, int32_t *out_status,
     return 0;
 }
 
+/*
+ * Terminates a process by `pid` (used by `SYS_KILL`, Ctrl+C interrupt handling,
+ * and Ring-3 CPU exception containment). Releases all hardware/memory resources,
+ * transitions to ZOMBIE with exit code `-1` if a parent is waiting to reap it
+ * (waking that parent), or immediately clears the PCB slot otherwise.
+ */
 bool process_destroy(uint32_t pid) {
     for (uint32_t i = 0; i < PROCESS_COUNT_MAX; ++i) {
         struct ProcessControlBlock *pcb = &_process_list[i];

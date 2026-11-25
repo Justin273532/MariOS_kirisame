@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Reports kernel heap slab/usage statistics via `SYS_KHEAP_STATS` and runs a
+ * live user-space dynamic heap smoke test (`umalloc`/`memset`/`ufree` of 32 KiB
+ * and 64 KiB blocks backed by `SYS_SBRK`).
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     struct UserKHeapStats ks;

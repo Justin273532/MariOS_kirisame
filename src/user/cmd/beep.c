@@ -7,6 +7,11 @@ static void wait_ms(uint32_t ms) {
         (void)user_syscall(SYS_YIELD, 0, 0, 0);
 }
 
+/*
+ * Drives the kernel PC Speaker (`SYS_SPEAKER`) from user space. Plays either a
+ * built-in 8-note Marisa arpeggio (`beep melody`) or a single tone of custom
+ * frequency and duration (capped at 3000 ms), pacing notes with PIT ticks.
+ */
 int main(int argc, char **argv) {
     if (argc >= 2 && u_streq(argv[1], "melody")) {
         /* Short Touhou Love-Colored Master Spark inspired 8-note arpeggio */

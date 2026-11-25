@@ -24,6 +24,11 @@ static void draw_brush(int32_t cx, int32_t cy, uint32_t col) {
     }
 }
 
+/*
+ * Connects two mouse sample points `(x0, y0)` and `(x1, y1)` using Bresenham's
+ * integer line algorithm, stamping a 5x5 brush at every pixel step so fast mouse
+ * drags produce smooth continuous strokes without dotted gaps.
+ */
 static void draw_stroke(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t col) {
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1;
     int32_t sx = x0 < x1 ? 1 : -1;

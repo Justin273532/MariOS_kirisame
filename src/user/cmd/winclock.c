@@ -10,6 +10,11 @@ static void put_px(int32_t x, int32_t y, uint32_t c) {
         fb[(uint32_t)y * W + (uint32_t)x] = c;
 }
 
+/*
+ * Rasterizes a 1-pixel line from `(x0, y0)` to `(x1, y1)` onto the clock window's
+ * RGB32 canvas using Bresenham's integer line algorithm (used to draw the analog
+ * hour, minute, and second hands plus dial tick marks without floating point).
+ */
 static void draw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t c) {
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1;
     int32_t sx = x0 < x1 ? 1 : -1;

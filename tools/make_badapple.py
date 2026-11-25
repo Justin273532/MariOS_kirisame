@@ -19,6 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def encode_frame_delta_rle(cur_q4: np.ndarray, prev_q4: np.ndarray | None) -> bytes:
+    """Compress one 4-bit quantized grayscale frame using temporal Delta-RLE.
+
+    Marks pixels unchanged from `prev_q4` as skip runs (1-byte or 16-bit skip
+    opcodes) and encodes changed spans as compact black/white runs, single 4-bit
+    pixels, or 8-/16-bit gray runs matching `decode_bap2_delta_rle()` in C.
+    """
     flat = cur_q4.ravel()
     if prev_q4 is not None:
         sym = np.where(flat == prev_q4.ravel(), np.uint8(255), flat)
@@ -73,6 +79,12 @@ def encode_frame_delta_rle(cur_q4: np.ndarray, prev_q4: np.ndarray | None) -> by
 
 
 def convert_video_and_audio(src_video: Path, src_audio: Path, out_vid: Path) -> None:
+    """Transcode source video and audio via ffmpeg into a single BAP2 container.
+
+    Extracts 11025 Hz unsigned 8-bit mono PCM audio for SB16 DMA, scales video
+    to 480x360 grayscale at 18 FPS, quantizes to 4 levels with Delta-RLE, and
+    writes the 32-byte header, frame offset table, video stream, and PCM payload.
+    """
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     print(f"Encoding video={src_video.name} + audio={src_audio.name} -> {W}x{H} @{FPS}fps + {SAMPLE_RATE}Hz PCM...")
 

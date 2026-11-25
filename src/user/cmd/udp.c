@@ -1,5 +1,11 @@
 #include "user/lib/userlib.h"
 
+/*
+ * User-space UDP networking utility supporting three subcommands: `selftest`
+ * (binds port 9001 and verifies loopback TX/RX), `send <ip> <port> <msg>`
+ * (builds and transmits a UDP datagram via RTL8139), and `listen <port>` (binds
+ * a port and prints arriving packets until Q/Esc is pressed).
+ */
 int main(int argc, char **argv) {
     if (argc < 2) {
         u_puts_color("usage:\n", U_COLOR_YELLOW);

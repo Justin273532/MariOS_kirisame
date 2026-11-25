@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Queries `SYS_FS_INFO` and prints live MariFS diagnostics: used/total disk
+ * capacity in KiB, free block count, entry table occupancy, and B+ Tree index
+ * metrics (height, node count, indexed keys, and last lookup hop count).
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     struct MariFSInfo info;

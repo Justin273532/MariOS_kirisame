@@ -4,6 +4,12 @@ static const uint32_t ro_guard[16] = {
     0x4D415249u, 0x4F533236u, 0xDEADBEEFu, 0xCAFEBABEu
 };
 
+/*
+ * Hardware memory-protection self-test for MXEF executables. Reads a constant
+ * array placed in `.rodata` (mapped Read-Only with `PTE.RW=0` and `CR0.WP=1`)
+ * and intentionally attempts an illegal write; the CPU must raise `#PF` (0x0E)
+ * and terminate only `rotest` without crashing the shell or kernel.
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     u_puts_color("[MXEF Protection Test] Reading .rodata @ ", U_COLOR_YELLOW);

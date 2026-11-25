@@ -47,6 +47,12 @@ static bool check_exit_key(void) {
     return false;
 }
 
+/*
+ * Decodes one BAP2 Delta-RLE compressed video frame directly onto `frame_gray`.
+ * Processes opcodes that skip unchanged pixels (short 1..127 or 16-bit), emit
+ * pure black/white runs, write single 4-bit grayscale pixels, or fill 8-/16-bit
+ * grayscale runs so only pixels that changed from the previous frame are touched.
+ */
 static void decode_bap2_delta_rle(const uint8_t *src, uint32_t len, uint32_t total_pixels) {
     uint32_t p = 0;
     uint32_t i = 0;
@@ -90,6 +96,12 @@ static void decode_bap2_delta_rle(const uint8_t *src, uint32_t len, uint32_t tot
     }
 }
 
+/*
+ * Keeps the Sound Blaster 16 DMA ring buffer topped up above `low_water` bytes
+ * during playback. Streams up to 8 KiB of unsigned 8-bit PCM audio from the
+ * `/badapple.vid` audio section via `SYS_FS_READ_OFFSET` and pushes it via
+ * `SYS_AUDIO_WRITE`, advancing `*audio_pos` by the accepted byte count.
+ */
 static void feed_audio(uint32_t inode, const struct BApp2Header *hdr, uint32_t *audio_pos, uint32_t low_water) {
     if (*audio_pos >= hdr->audio_length) return;
     uint32_t queued = (uint32_t)user_syscall(SYS_AUDIO_QUEUED, 0, 0, 0);

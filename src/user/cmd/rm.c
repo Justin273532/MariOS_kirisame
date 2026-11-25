@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Recursively deletes a file or non-empty directory subtree (`rm -r`). For
+ * directories, repeatedly pops child index 0 until the folder is empty (since
+ * each delete shifts remaining indices), then removes the directory itself.
+ */
 static int remove_recursive(uint32_t parent_id, const char *name, bool is_dir, uint32_t depth) {
     if (depth > 32u) return -1;
     if (is_dir) {

@@ -220,6 +220,12 @@ static void sh_put_hex(uint32_t val, uint8_t color) {
     sh_puts_color(out, 10u, color);
 }
 
+/*
+ * Interactive full-color terminal scrollback viewer. Requests the kernel VBE
+ * console to shift its viewport into the 512-line history ring on mouse wheel,
+ * PageUp/PageDown, or Up/Down keys, and returns to the live prompt on Esc/Enter
+ * or when scrolled all the way back to offset 0.
+ */
 static void enter_scrollback_viewer(int32_t initial_step) {
     /* Scroll directly inside kernel VBE framebuffer: preserves 100% of original colors! */
     int32_t cur_off = user_syscall(SYS_TERM_SCROLL, (uint32_t)initial_step, 0, 0);
@@ -261,6 +267,11 @@ static void enter_scrollback_viewer(int32_t initial_step) {
 /* ============================================================================
  *  4. CWD & Prompt Helpers
  * ============================================================================ */
+/*
+ * Rebuilds the human-readable `cwd_path` string (e.g. `/bin`) by climbing `..`
+ * links up to root and matching each inode in its parent's listing, then syncs
+ * the numeric `cwd` inode to the kernel PCB via `SYS_SET_CWD`.
+ */
 static bool refresh_cwd(void) {
     uint32_t inode = cwd, pos = PATH_STR_CAP - 1u;
     cwd_path[pos] = '\0';
@@ -299,6 +310,11 @@ static const char *const builtins[] = {
     "cd", "export", "pathdump", "history", "clear", "sh", "waifu", "help", "exec", "exit", NULL
 };
 
+/*
+ * Resolves a command name to its `(parent_inode, filename)` in MariFS. Commands
+ * containing `/` are looked up directly relative to `cwd`; bare names are
+ * searched in order across every directory listed in the heap-backed `PATH` array.
+ */
 static bool resolve_executable(const char *cmd, uint32_t *out_parent, char out_name[256]) {
     /* If command contains '/', resolve directly */
     bool has_slash = false;
@@ -328,6 +344,12 @@ static bool resolve_executable(const char *cmd, uint32_t *out_parent, char out_n
     return false;
 }
 
+/*
+ * Performs Bash-style Tab autocompletion on the current word in `line`. Gathers
+ * unique candidates from shell built-ins, `PATH` executables (for the first word),
+ * and the target directory, auto-completes a unique match or longest common
+ * prefix, or prints all matching options and redraws the prompt.
+ */
 static void handle_tab_autocomplete(char *line, uint32_t *len_ptr) {
     uint32_t len = *len_ptr;
     line[len] = '\0';
@@ -468,6 +490,11 @@ static void handle_tab_autocomplete(char *line, uint32_t *len_ptr) {
  * ============================================================================ */
 static void execute_line(char *raw_line, uint32_t depth);
 
+/*
+ * Reads a `.sh` script from MariFS and executes each non-blank, non-`#`-comment
+ * line sequentially via `execute_line`, enforcing a recursion depth limit of 8
+ * so self-invoking scripts cannot overflow the user stack.
+ */
 static int32_t run_script_file(const char *path, uint32_t depth) {
     if (depth > 8u) { sh_text_color("error: script recursion limit\n", U_COLOR_RED); return -1; }
     uint32_t sz = 0;
@@ -634,6 +661,12 @@ static bool handle_builtin(uint32_t argc, char **argv, uint32_t depth) {
     return false;
 }
 
+/*
+ * Parses and runs a full shell command line with quotes, multi-stage pipelines
+ * (`cmd1 | cmd2`), background jobs (`&`), built-ins, and `.sh` scripts. Chains
+ * captured stdout buffers into the next stage's stdin via `SYS_EXEC_EX` and
+ * `SYS_WAITPID` while preserving live terminal colors on the final stage.
+ */
 static void execute_line(char *raw_line, uint32_t depth) {
     /* Tokenize pipeline stages separated by unquoted '|' */
     char *stages[8];

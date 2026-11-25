@@ -43,6 +43,11 @@ struct VMMouseRegs {
     uint32_t eax, ebx, ecx, edx;
 };
 
+/*
+ * Invokes the QEMU/VMware VMMouse hypervisor backdoor via a single `inl` on
+ * port `0x5658` with magic `0x564D5868` in EAX, argument in EBX, and command in
+ * ECX. Captures the four modified output registers returned by the hypervisor.
+ */
 static inline void vmmouse_call(uint32_t cmd, uint32_t arg, struct VMMouseRegs *out_regs) {
     uint32_t a = VMMOUSE_MAGIC;
     uint32_t b = arg;
@@ -62,6 +67,11 @@ static inline void vmmouse_call(uint32_t cmd, uint32_t arg, struct VMMouseRegs *
     }
 }
 
+/*
+ * Probes the VMware/QEMU vmport backdoor to upgrade the PS/2 mouse to seamless
+ * absolute pointer mode. Verifies the backdoor magic and VMMouse version ID,
+ * then issues `REQUEST_ABSOLUTE` so host cursor positions map 1:1 to guest pixels.
+ */
 static bool vmmouse_enable_absolute(void) {
     struct VMMouseRegs r;
     /* 1. Verify QEMU/VMware vmport backdoor presence */
@@ -274,6 +284,12 @@ static void handle_vmmouse_irq(void) {
         mouse_apply_state(nx, ny, btns);
 }
 
+/*
+ * IRQ12 hardware interrupt handler for mouse input. Delegates to the VMMouse
+ * absolute-pointer queue when active; otherwise drains PS/2 AUX bytes, assembles
+ * 3- or 4-byte IntelliMouse packets with 9-bit sign-extended deltas and scroll
+ * wheel counts, updates the VBE cursor/compositor, and acknowledges PIC IRQ12.
+ */
 void mouse_isr(void) {
     if (vmmouse_active) {
         handle_vmmouse_irq();

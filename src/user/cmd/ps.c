@@ -10,6 +10,11 @@ static const char *state_str(uint8_t s) {
     }
 }
 
+/*
+ * Displays all active kernel processes via `SYS_PS`, printing each process's
+ * PID, scheduler state (READY/RUNNING/BLOCKED/ZOMBIE), mapped user page count,
+ * dynamic heap size in bytes, and executable name.
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     struct UserProcessInfo list[16];

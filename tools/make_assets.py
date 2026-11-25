@@ -27,6 +27,12 @@ def rgb888_to_rgb565_bytes(img: Image.Image) -> bytes:
 
 
 def build_wallpaper(src_path: Path, dst_path: Path, crop_bias: float, left_alpha: int, right_alpha: int) -> None:
+    """Center-crop and resize a source image into a 640x480 RGB565 MariOS wallpaper.
+
+    Applies a subtle color/contrast boost and a horizontal dark gradient scrim
+    (darker on the left for readable shell text, clearer on the right for artwork)
+    before saving raw little-endian RGB565 pixels for `vbe_load_wallpaper_from_fs`.
+    """
     src = Image.open(src_path).convert("RGB")
     sw, sh = src.size
     target_ratio = W / H

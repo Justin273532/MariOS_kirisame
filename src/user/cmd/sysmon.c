@@ -69,6 +69,12 @@ static char *append_str(char *p, const char *s) {
     return p;
 }
 
+/*
+ * GUI System Monitor (`sysmon`) running inside a compositor window. Polls kernel
+ * heap, MariFS disk usage, process list, RTL8139 network status, and live mouse
+ * coordinates every 100 ms (10 PIT ticks), renders usage bars and a mouse radar
+ * box into an RGB32 buffer, and presents updates via `SYS_WIN_PRESENT`.
+ */
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     struct UserWinCreateReq req = { .x = 426, .y = 200, .width = W, .height = H, .title = "SysMon + Mouse" };

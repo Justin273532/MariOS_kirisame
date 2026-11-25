@@ -84,6 +84,11 @@ void *ucalloc(size_t nmemb, size_t size) {
     return p;
 }
 
+/*
+ * Marks a user-space heap block free and walks `uheap_head` to merge any
+ * physically adjacent free blocks into larger runs, keeping fragmentation low
+ * across repeated shell, pipe, and utility allocations.
+ */
 void ufree(void *ptr) {
     if (!ptr) return;
     struct UHeapBlock *blk = ((struct UHeapBlock *)ptr) - 1;
@@ -278,6 +283,11 @@ int32_t u_fs_resolve(uint32_t cwd, const char *path, struct MariFSDirItem *item)
     return u_fs_lookup(parent, name, item);
 }
 
+/*
+ * Resolves `path` relative to `cwd`, allocates `size + 1` bytes from the user
+ * heap, reads the entire regular file via `SYS_FS_READ_OFFSET`, appends a
+ * trailing NUL byte for safe text parsing, and returns the buffer to the caller.
+ */
 uint8_t *u_fs_read_all(uint32_t cwd, const char *path, uint32_t *size_out) {
     struct MariFSDirItem info;
     if (u_fs_resolve(cwd, path, &info) != 0 || info.file_type != FS_FT_REG_FILE)
@@ -309,6 +319,11 @@ int32_t u_fs_write_file(uint32_t parent, const char *name, const void *data, uin
     return user_syscall(SYS_WRITE, (uintptr_t)&r, 0, 0);
 }
 
+/*
+ * Drains all piped standard input available to the current process via repeated
+ * `SYS_READ_STDIN` calls, doubling the heap buffer as needed and NUL-terminating
+ * the result so commands like `grep` and `cat` can consume arbitrary pipe sizes.
+ */
 uint8_t *u_read_all_stdin(uint32_t *size_out) {
     uint32_t cap = 4096u, len = 0;
     uint8_t *buf = (uint8_t *)umalloc(cap);

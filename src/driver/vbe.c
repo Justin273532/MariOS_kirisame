@@ -106,6 +106,12 @@ static uint16_t bga_read(uint16_t idx) {
     return in16(VBE_DISPI_IOPORT_DATA);
 }
 
+/*
+ * Extracts the authentic 256-character IBM VGA 8x16 bitmap font from VGA memory
+ * Plane 2 before switching out of text mode. Temporarily remaps sequencer and
+ * graphics controller registers to expose plane 2 at 0xC00A0000, copies the 16
+ * glyph rows per character into `vbe_font`, and restores the original VGA state.
+ */
 static void capture_bios_font_8x16(void) {
     if (vbe_font_loaded) return;
     /* Read authentic IBM VGA 8x16 bitmap font from VGA Plane 2 before switching to VBE */
@@ -186,6 +192,12 @@ bool vbe_load_wallpaper_rgb565(const uint16_t *rgb565_pixels, uint32_t pixel_cou
     return true;
 }
 
+/*
+ * Streams a 640x480 RGB565 wallpaper image from the root of MariFS into the
+ * 32-bit `vbe_wall` buffer. Reads the file in 4096-pixel chunks via
+ * `marifs_read_offset` and expands each 16-bit 5-6-5 pixel into 24-bit RGB
+ * so no large temporary heap buffer is needed.
+ */
 bool vbe_load_wallpaper_from_fs(const char *name) {
     if (!vbe_active || !vbe_wall || !marifs_is_ready() || !name) return false;
     uint32_t nlen = 0;
@@ -221,6 +233,12 @@ bool vbe_load_wallpaper_from_fs(const char *name) {
     return true;
 }
 
+/*
+ * Initializes the Bochs Graphics Adapter (VBE) at 640x480x32bpp linear mode.
+ * Captures the BIOS 8x16 font, locates the PCI LFB BAR, allocates kernel-RAM
+ * backbuffer and wallpaper buffers plus the scrollback ring, maps the LFB into
+ * MMIO space, programs BGA registers, and presents the initial desktop frame.
+ */
 bool vbe_init(void) {
     if (vbe_active) return true;
     capture_bios_font_8x16();
@@ -471,6 +489,12 @@ static uint16_t get_displayed_cell(uint8_t row, uint8_t col) {
     return 0x0F20u;
 }
 
+/*
+ * Renders one 8x16 terminal character cell onto the 32-bit VBE backbuffer.
+ * Copies the underlying wallpaper (or alpha-blends a non-black cell background),
+ * draws the glyph with a 1px dark drop shadow so text stays readable over artwork,
+ * and paints the golden underline cursor when active at the live bottom view.
+ */
 static void render_glyph_cell(uint8_t row, uint8_t col, uint16_t cell, bool show_cursor) {
     if (!vbe_back || !vbe_wall || row >= VBE_TERM_ROWS || col >= VBE_TERM_COLS) return;
     char ch = (char)(cell & 0xFFu);
@@ -588,6 +612,12 @@ void vbe_term_draw_cell(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg
     vbe_present_rect(px, py, 8, 16);
 }
 
+/*
+ * Updates or clears the pinned single-line terminal overlay (used by the live
+ * bottom-row `clock` daemon). Clears previous overlay coordinates when moved or
+ * blanked, composites any overlapping GUI windows on top, and flushes only the
+ * modified pixel strip to the hardware framebuffer.
+ */
 void vbe_term_draw_span(uint8_t row, uint8_t col, const char *text, uint8_t len, uint8_t fg, uint8_t bg) {
     if (!vbe_active || !text || !len || row >= VBE_TERM_ROWS || col >= VBE_TERM_COLS) return;
     if (len > VBE_TERM_COLS - col) len = (uint8_t)(VBE_TERM_COLS - col);
@@ -663,6 +693,12 @@ void vbe_term_redraw_all(void) {
     vbe_present();
 }
 
+/*
+ * Redraws only the terminal cells, overlay, taskbar, and GUI windows inside a
+ * damaged screen rectangle `(rx, ry, rw, rh)`. Snaps bounds to 8x16 character
+ * cells, re-renders wallpaper and text behind moving windows, re-composites
+ * windows over that dirty region, and copies only that slice to the LFB.
+ */
 void vbe_term_redraw_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
     if (!vbe_active || fs_active || rw <= 0 || rh <= 0) return;
     int32_t x0 = rx < 0 ? 0 : rx;
@@ -728,6 +764,12 @@ void vbe_term_clear(void) {
     vbe_term_redraw_all();
 }
 
+/*
+ * Scrolls the VBE terminal up by one line when output passes the bottom row.
+ * Archives the departing top row with full EGA colors into the 512-line circular
+ * scrollback buffer, shifts remaining rows upward, clears the bottom row, and
+ * redraws the screen if the user is viewing the live terminal.
+ */
 void vbe_term_scroll_up(void) {
     if (!vbe_active) return;
     /* Save top row with EXACT colors into full-color scrollback ring buffer! */
@@ -781,6 +823,12 @@ static bool boot_key_pressed(void) {
     return false;
 }
 
+/*
+ * Plays the graphical MariOS boot splash animation before launching the shell.
+ * Expands a radial starburst shockwave to reveal the loaded wallpaper, draws a
+ * frosted progress card with animated stars, and lets any keypress skip straight
+ * to the interactive terminal.
+ */
 void vbe_play_boot_animation(void) {
     if (!vbe_active || !vbe_back || !vbe_wall) return;
 
@@ -895,6 +943,12 @@ bool vbe_set_palette(uint32_t caller_pid, const uint8_t *palette_rgb768) {
     return true;
 }
 
+/*
+ * Presents a 320x200 8-bit paletted frame (from DOOM or Pac-Man) onto the
+ * 640x480x32bpp VBE screen. Expands each indexed pixel through `fs_palette32`
+ * at 2x horizontal and vertical scale (640x400 centered at y=40), writing each
+ * doubled scanline directly to the LFB with `rep movsl`.
+ */
 bool vbe_blit_mode13h(uint32_t caller_pid, const uint8_t *pixels320x200) {
     if (!vbe_active || !fs_active || fs_owner_pid != caller_pid || !pixels320x200 || !vbe_lfb)
         return false;
@@ -924,6 +978,12 @@ bool vbe_blit_mode13h(uint32_t caller_pid, const uint8_t *pixels320x200) {
     return true;
 }
 
+/*
+ * Presents an 8-bit grayscale video frame (such as 480x360 Bad Apple) centered
+ * on the VBE screen with a one-time cinema border and title. Diffs every row
+ * against `vbe_back` and transfers only the changed horizontal span per scanline
+ * to the LFB via `rep movsl` to maximize playback framerate.
+ */
 bool vbe_blit_gray_rect(uint32_t caller_pid, const uint8_t *gray, uint32_t w, uint32_t h) {
     if (!vbe_active || !fs_active || fs_owner_pid != caller_pid || !gray || !vbe_lfb || !vbe_back)
         return false;

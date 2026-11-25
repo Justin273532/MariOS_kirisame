@@ -3,10 +3,10 @@ section .text.start
 global _start
 extern main
 
-; Basic C Runtime (crt0.o) for MariOS MXEF executables.
-; Kernel sets up user stack on entry:
-;   [esp + 0] = argc (int)
-;   [esp + 4] = argv (char **)
+; C runtime entry stub (crt0.o) linked at the start of every MariOS MXEF binary.
+; Reads `argc` and `argv` staged on the user stack by the kernel ([esp], [esp + 4]),
+; clears DF and EBP, calls `main(argc, argv)`, and passes its return code to the
+; kernel via `SYS_EXIT` (int 0x30, EAX=12) so processes always terminate cleanly.
 _start:
     cld
     xor ebp, ebp

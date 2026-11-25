@@ -56,6 +56,11 @@ void framebuffer_clear(void) {
     }
 }
 
+/*
+ * Scrolls both the legacy VGA text buffer and the VBE graphical terminal up by
+ * one row whenever `terminal_row` reaches or exceeds the active screen height,
+ * clearing the new bottom row and clamping the cursor row back inside bounds.
+ */
 static void framebuffer_scroll_if_needed(void) {
     uint32_t h = term_height();
     while (terminal_row >= h) {
@@ -70,6 +75,12 @@ static void framebuffer_scroll_if_needed(void) {
     }
 }
 
+/*
+ * Writes one character to the active console (VGA text or VBE terminal) with
+ * full control-code support: handles non-destructive Left/Right cursor moves
+ * (`\x02`/`\x06`), carriage return, 4-column tab expansion, newline, backspace
+ * across wrapped lines, automatic line wrapping, and scrolling.
+ */
 void framebuffer_putc(char c, uint8_t color) {
     if (c == '\x02') {
         /* Non-destructive cursor step LEFT (used by shell Left/Right arrow editing) */

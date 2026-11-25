@@ -127,6 +127,12 @@ static bool arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
     return false;
 }
 
+/*
+ * Builds and transmits an Ethernet-framed ARP packet (request when `oper == 1`,
+ * reply when `oper == 2`) advertising our MAC and IPv4 address. Used both at
+ * boot to prime the gateway's ARP entry and on demand before sending IPv4/UDP
+ * packets to an unresolved next-hop IP.
+ */
 static void send_arp_packet(uint16_t oper, const uint8_t dst_mac[6], uint32_t dst_ip) {
     uint8_t frame[sizeof(struct EthHeader) + sizeof(struct ARPPacket)];
     struct EthHeader *eth = (struct EthHeader *)frame;
@@ -149,6 +155,12 @@ static void send_arp_packet(uint16_t oper, const uint8_t dst_mac[6], uint32_t ds
         ++stat_tx;
 }
 
+/*
+ * Delivers an incoming or loopback UDP datagram into the circular receive queue
+ * of the local socket bound to `dst_port`. Truncates oversized payloads to
+ * `USER_UDP_MAX_PAYLOAD` and silently drops packets if the port is unbound or
+ * its 8-packet queue is full.
+ */
 static void deliver_udp_local(uint32_t src_ip, uint16_t src_port, uint16_t dst_port,
                               const uint8_t *payload, uint16_t length) {
     if (length > USER_UDP_MAX_PAYLOAD) length = USER_UDP_MAX_PAYLOAD;
@@ -305,6 +317,12 @@ bool net_udp_close(uint16_t port) {
     return false;
 }
 
+/*
+ * Sends a UDP datagram to `dst_ip_be:dst_port`. Short-circuits loopback traffic
+ * (127.0.0.1 or own IP) directly to local sockets; for remote hosts, selects the
+ * next-hop (direct subnet or gateway), resolves its MAC via ARP with short
+ * polling, builds Ethernet + IPv4 (checksummed) + UDP headers, and transmits.
+ */
 bool net_udp_send(uint32_t dst_ip_be, uint16_t src_port, uint16_t dst_port,
                   const void *payload, uint16_t length) {
     if (!payload || length > USER_UDP_MAX_PAYLOAD) return false;

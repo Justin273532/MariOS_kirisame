@@ -69,6 +69,12 @@ static void write_crtc(uint8_t idx, uint8_t val) { out(VGA_CRTC_INDEX, idx); out
 static uint8_t read_gc(uint8_t idx) { out(VGA_GC_INDEX, idx); return in(VGA_GC_DATA); }
 static void write_gc(uint8_t idx, uint8_t val) { out(VGA_GC_INDEX, idx); out(VGA_GC_DATA, val); }
 
+/*
+ * Programs all five standard VGA hardware register banks (Misc Output, Sequencer,
+ * CRTC, Graphics Controller, and Attribute Controller) in the required order.
+ * Unlocks CRTC registers 0..7 first and re-enables video output (AC index 0x20)
+ * at the end so mode switches between Mode 13h and text mode stay glitch-free.
+ */
 static void write_vga_registers(uint8_t misc, const uint8_t seq[5], const uint8_t crtc[25],
                                 const uint8_t gc[9], const uint8_t ac[21]) {
     out(VGA_MISC_WRITE, misc);
@@ -98,6 +104,12 @@ static void write_vga_registers(uint8_t misc, const uint8_t seq[5], const uint8_
     out(VGA_AC_INDEX, 0x20u);
 }
 
+/*
+ * Snapshots the BIOS 80x25 text-mode VGA state once before entering Mode 13h.
+ * Reads all register banks, the 256-color DAC palette, and the 8 KiB 8x16 font
+ * stored in VGA Plane 2 (then restores normal plane mapping) so exiting graphics
+ * mode can reconstruct the original text console intact.
+ */
 static void save_bios_text_hardware(void) {
     saved_misc = in(VGA_MISC_READ);
     for (uint8_t i = 0; i < 5; ++i) saved_seq[i] = read_seq(i);
@@ -158,6 +170,12 @@ void vga_update_saved_cursor(uint16_t position) {
     saved_cursor_lo = (uint8_t)(position & 0xFFu);
 }
 
+/*
+ * Grants exclusive fullscreen graphics access to `owner_pid` (delegating to VBE
+ * when Bochs graphics is active). In legacy VGA fallback, saves the current text
+ * VRAM and cursor under IRQ lock, reprograms VGA hardware into 320x200x256
+ * Mode 13h, clears video memory, and loads the caller's optional palette.
+ */
 bool vga_enter_mode13h(uint32_t owner_pid, const uint8_t *palette_rgb768) {
     if (vbe_is_active()) return vbe_enter_fullscreen(owner_pid, palette_rgb768);
     if (owner_pid == 0) return false;
@@ -186,6 +204,12 @@ bool vga_enter_mode13h(uint32_t owner_pid, const uint8_t *palette_rgb768) {
     return true;
 }
 
+/*
+ * Leaves fullscreen graphics mode and restores the interactive terminal.
+ * Delegates to `vbe_exit_fullscreen()` under VBE; on legacy VGA, replays the
+ * saved text-mode registers, reloads the 8x16 BIOS font into Plane 2, restores
+ * the DAC palette, and copies back the saved 80x25 screen and hardware cursor.
+ */
 void vga_exit_mode13h(void) {
     if (vbe_is_active()) { vbe_exit_fullscreen(); return; }
     uint32_t flags = vga_irq_save();

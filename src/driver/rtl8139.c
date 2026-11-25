@@ -116,6 +116,12 @@ void rtl8139_get_mac(uint8_t mac_out[6]) {
     if (mac_out) memcpy(mac_out, nic_mac, 6u);
 }
 
+/*
+ * Transmits one raw Ethernet frame (up to 1518 bytes) through the RTL8139's
+ * 4-slot round-robin TX descriptor ring. Waits for the selected slot to finish
+ * any prior send, pads short frames to the 60-byte Ethernet minimum, writes the
+ * buffer's physical address to TSADn, and kicks DMA by writing length to TSDn.
+ */
 bool rtl8139_send_frame(const void *frame, uint16_t length) {
     if (!nic_present || !frame || length == 0 || length > 1518u)
         return false;
@@ -179,6 +185,11 @@ void rtl8139_poll(void) {
     rtl_irq_restore(flags);
 }
 
+/*
+ * PCI IRQ handler for the Realtek RTL8139 network card. Reads and writes back
+ * the NIC's Interrupt Status Register (ISR) to clear pending TX/RX flags, drains
+ * any newly arrived packets via `rtl8139_poll()`, and sends EOI to the 8259 PIC.
+ */
 void rtl8139_isr(void) {
     if (nic_present) {
         uint16_t status = in16((uint16_t)(nic_iobase + RTL_REG_ISR));

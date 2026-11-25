@@ -1,5 +1,10 @@
 #include "user/lib/userlib.h"
 
+/*
+ * Searches the entire MariFS volume for all entries matching `<name>` via the
+ * kernel's O(log N) B+ Tree index (`SYS_FS_BTREE_FIND`). Prints every matching
+ * absolute path and, with `-v`, reports match count, B+ Tree hops, and height.
+ */
 int main(int argc, char **argv) {
     bool verbose = false;
     const char *query = NULL;
