@@ -4,7 +4,7 @@
 #include "header/memory/kheap.h"
 #include "header/stdlib/string.h"
 
-#define WIN_EVENT_QSIZE 16u
+#define WIN_EVENT_QSIZE 64u
 
 struct CompositorWindow {
     bool               used;
@@ -40,7 +40,21 @@ void compositor_init(void) {
 }
 
 static void win_push_event(struct CompositorWindow *w, struct UserWinEvent ev) {
-    if (!w || !w->used || w->ev_count >= WIN_EVENT_QSIZE) return;
+    if (!w || !w->used) return;
+    /* Coalesce consecutive MOUSE_MOVE events so rapid cursor movement NEVER starves clicks or [X]! */
+    if (ev.type == WIN_EVENT_MOUSE_MOVE && w->ev_count > 0) {
+        uint8_t last = (uint8_t)((w->ev_head + WIN_EVENT_QSIZE - 1u) % WIN_EVENT_QSIZE);
+        if (w->events[last].type == WIN_EVENT_MOUSE_MOVE && w->events[last].buttons == ev.buttons) {
+            w->events[last] = ev;
+            return;
+        }
+    }
+    if (w->ev_count >= WIN_EVENT_QSIZE) {
+        if (ev.type == WIN_EVENT_MOUSE_MOVE) return;
+        /* Never drop critical events (CLOSE / MOUSE_DOWN / MOUSE_UP / KEY): evict oldest entry! */
+        w->ev_tail = (uint8_t)((w->ev_tail + 1u) % WIN_EVENT_QSIZE);
+        w->ev_count--;
+    }
     w->events[w->ev_head] = ev;
     w->ev_head = (uint8_t)((w->ev_head + 1u) % WIN_EVENT_QSIZE);
     w->ev_count++;
@@ -212,8 +226,11 @@ bool compositor_present_window(uint32_t caller_pid, int32_t win_id, const uint32
     if (!w->used || w->owner_pid != caller_pid || !w->pixels) return false;
     memcpy(w->pixels, rgb32, w->w * w->h * sizeof(uint32_t));
     if (!vbe_is_fullscreen()) {
-        compositor_composite_on_vbe();
-        vbe_present_rect(w->x, w->y, (int32_t)w->w + 8, (int32_t)w->h + (int32_t)COMPOSITOR_TITLEBAR_H + 8);
+        /* Composite only this window's client area (respecting z-order, without re-darkening shadows!) */
+        int32_t cx = w->x + 2;
+        int32_t cy = w->y + (int32_t)COMPOSITOR_TITLEBAR_H;
+        compositor_composite_rect(cx, cy, (int32_t)w->w, (int32_t)w->h);
+        vbe_present_rect(cx, cy, (int32_t)w->w, (int32_t)w->h);
     }
     return true;
 }

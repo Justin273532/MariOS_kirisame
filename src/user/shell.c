@@ -472,7 +472,8 @@ static bool handle_builtin(uint32_t argc, char **argv, uint32_t depth) {
         return true;
     }
     if (u_streq(argv[0], "exit")) {
-        (void)user_syscall(SYS_EXIT, 0, 0, 0);
+        sh_text_color("Exiting MariOS_kirisame...\n", U_COLOR_YELLOW);
+        (void)user_syscall(SYS_POWER, 0, 0, 0);
         return true;
     }
     if (u_streq(argv[0], "history")) {
@@ -739,9 +740,16 @@ static void execute_line(char *raw_line, uint32_t depth) {
 }
 
 /* ============================================================================
- *  7. Interactive Shell Main Loop (History, Scrollback, Tab, Prompt)
+ *  7. Interactive Shell Main Loop (History, Scrollback, Tab, Arrow Line Editor)
  * ============================================================================ */
-static void redraw_input(char *line, uint32_t *cur_len, const char *replacement) {
+static void move_cursor_steps(int32_t delta) {
+    while (delta < 0) { sh_putc('\x02', U_COLOR_WHITE); ++delta; }
+    while (delta > 0) { sh_putc('\x06', U_COLOR_WHITE); --delta; }
+}
+
+static void redraw_input(char *line, uint32_t *cur_len, uint32_t *cur_pos, const char *replacement) {
+    if (*cur_pos < *cur_len)
+        move_cursor_steps((int32_t)(*cur_len - *cur_pos));
     while (*cur_len > 0) {
         sh_putc('\b', U_COLOR_WHITE);
         (*cur_len)--;
@@ -751,6 +759,7 @@ static void redraw_input(char *line, uint32_t *cur_len, const char *replacement)
     memcpy(line, replacement, n);
     line[n] = '\0';
     *cur_len = n;
+    *cur_pos = n;
     if (n > 0) sh_puts_color(line, n, U_COLOR_WHITE);
 }
 
@@ -767,6 +776,7 @@ int main(int argc, char **argv) {
     for (;;) {
         print_prompt();
         uint32_t len = 0;
+        uint32_t cursor = 0;
         line[0] = '\0';
         int32_t hist_cursor = (int32_t)hist_size;
 
@@ -791,46 +801,107 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            /* Full Line Editor Navigation: Left / Right / Home / End */
+            if (ev.key == USER_KEY_LEFT) {
+                if (cursor > 0) {
+                    --cursor;
+                    sh_putc('\x02', U_COLOR_WHITE);
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_RIGHT) {
+                if (cursor < len) {
+                    ++cursor;
+                    sh_putc('\x06', U_COLOR_WHITE);
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_HOME) {
+                if (cursor > 0) {
+                    move_cursor_steps(-(int32_t)cursor);
+                    cursor = 0;
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_END) {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
+                continue;
+            }
+
             /* History navigation: Up / Down arrows */
             if (ev.key == USER_KEY_UP) {
                 if (hist_size > 0 && hist_cursor > 0) {
                     hist_cursor--;
-                    redraw_input(line, &len, hist_items[hist_cursor]);
+                    redraw_input(line, &len, &cursor, hist_items[hist_cursor]);
                 }
                 continue;
             }
             if (ev.key == USER_KEY_DOWN) {
                 if (hist_cursor < (int32_t)hist_size) {
                     hist_cursor++;
-                    if (hist_cursor == (int32_t)hist_size) redraw_input(line, &len, "");
-                    else redraw_input(line, &len, hist_items[hist_cursor]);
+                    if (hist_cursor == (int32_t)hist_size) redraw_input(line, &len, &cursor, "");
+                    else redraw_input(line, &len, &cursor, hist_items[hist_cursor]);
                 }
                 continue;
             }
 
             /* Tab autocomplete */
             if (ev.key == USER_KEY_TAB) {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
                 handle_tab_autocomplete(line, &len);
+                cursor = len;
                 continue;
             }
 
             char c = (char)ev.character;
             if (ev.key == USER_KEY_ENTER || c == '\n') {
+                if (cursor < len) {
+                    move_cursor_steps((int32_t)(len - cursor));
+                    cursor = len;
+                }
                 sh_putc('\n', U_COLOR_WHITE);
                 break;
             }
             if (ev.key == USER_KEY_BACKSPACE || c == '\b') {
-                if (len > 0) {
+                if (cursor > 0) {
+                    --cursor;
+                    sh_putc('\x02', U_COLOR_WHITE);
+                    memmove(line + cursor, line + cursor + 1u, len - cursor);
                     --len;
                     line[len] = '\0';
-                    sh_putc('\b', U_COLOR_WHITE);
+                    uint32_t tail = len - cursor;
+                    if (tail > 0) sh_puts_color(line + cursor, tail, U_COLOR_WHITE);
+                    sh_putc(' ', U_COLOR_WHITE);
+                    move_cursor_steps(-(int32_t)(tail + 1u));
+                }
+                continue;
+            }
+            if (ev.key == USER_KEY_DELETE) {
+                if (cursor < len) {
+                    memmove(line + cursor, line + cursor + 1u, len - cursor);
+                    --len;
+                    line[len] = '\0';
+                    uint32_t tail = len - cursor;
+                    if (tail > 0) sh_puts_color(line + cursor, tail, U_COLOR_WHITE);
+                    sh_putc(' ', U_COLOR_WHITE);
+                    move_cursor_steps(-(int32_t)(tail + 1u));
                 }
                 continue;
             }
             if (c >= 0x20 && c <= 0x7E && len + 1u < LINE_CAP) {
-                line[len++] = c;
-                line[len] = '\0';
-                sh_putc(c, U_COLOR_WHITE);
+                memmove(line + cursor + 1u, line + cursor, len - cursor + 1u);
+                line[cursor] = c;
+                ++len;
+                ++cursor;
+                uint32_t tail = len - cursor;
+                sh_puts_color(line + cursor - 1u, tail + 1u, U_COLOR_WHITE);
+                if (tail > 0) move_cursor_steps(-(int32_t)tail);
             }
         }
 

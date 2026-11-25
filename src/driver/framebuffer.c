@@ -71,6 +71,21 @@ static void framebuffer_scroll_if_needed(void) {
 }
 
 void framebuffer_putc(char c, uint8_t color) {
+    if (c == '\x02') {
+        /* Non-destructive cursor step LEFT (used by shell Left/Right arrow editing) */
+        if (terminal_col > 0) --terminal_col;
+        else if (terminal_row > 0) { --terminal_row; terminal_col = FRAMEBUFFER_WIDTH - 1u; }
+        framebuffer_set_cursor((uint8_t)terminal_row, (uint8_t)terminal_col);
+        return;
+    }
+    if (c == '\x06') {
+        /* Non-destructive cursor step RIGHT */
+        uint32_t h = term_height();
+        if (terminal_col + 1u < FRAMEBUFFER_WIDTH) ++terminal_col;
+        else if (terminal_row + 1u < h) { ++terminal_row; terminal_col = 0; }
+        framebuffer_set_cursor((uint8_t)terminal_row, (uint8_t)terminal_col);
+        return;
+    }
     if (c == '\r') {
         terminal_col = 0;
         framebuffer_set_cursor((uint8_t)terminal_row, (uint8_t)terminal_col);
