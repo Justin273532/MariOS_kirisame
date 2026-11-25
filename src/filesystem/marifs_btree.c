@@ -51,8 +51,9 @@ void bptree_clear(struct BPTree *tree) {
 }
 
 /*
- * find_leaf: Descends the Order-8 B+ Tree from root to the leaf node that
- * should contain `key`, counting tree hops for `find -v` / `fsinfo` diagnostics.
+ * find_leaf: Descends the Order-8 B+ Tree from root to the leftmost leaf node
+ * that can contain `key` (handling duplicate keys across leaf splits), counting
+ * tree hops for `find -v` / `fsinfo` diagnostics.
  */
 static struct BPTreeNode *find_leaf(struct BPTree *tree, uint64_t key, uint32_t *hops) {
     struct BPTreeNode *cur = tree->root;
@@ -60,7 +61,7 @@ static struct BPTreeNode *find_leaf(struct BPTree *tree, uint64_t key, uint32_t 
     while (cur && !cur->is_leaf) {
         ++h;
         uint16_t i = 0;
-        while (i < cur->num_keys && key >= cur->keys[i]) ++i;
+        while (i < cur->num_keys && key > cur->keys[i]) ++i;
         cur = cur->children[i];
     }
     if (cur) ++h;
@@ -76,10 +77,10 @@ struct InsertResult {
 };
 
 /*
- * insert_recursive: Recursive B+ Tree insertion with bottom-up node splitting.
- * Inserts `(key, value)` into a sorted leaf; if `num_keys` exceeds BPTREE_MAX_KEYS,
- * splits the leaf (keeping a copy of `right->keys[0]` as promoted key and linking
- * `next_leaf`) or splits an internal node (pushing the middle key upward).
+ * insert_recursive: Recursive B+ Tree insertion with OOM-safe bottom-up node
+ * splitting. Pre-allocates sibling nodes before mutating full nodes so OOM
+ * leaves the tree intact; splits full leaves (linking `next_leaf`) or internal
+ * nodes (pushing the middle key upward).
  */
 static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNode *node,
                                             uint64_t key, uint32_t value) {
@@ -92,6 +93,11 @@ static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNo
         for (uint16_t j = pos; j < node->num_keys && node->keys[j] == key; ++j) {
             if (node->values[j] == value) return res;
         }
+        struct BPTreeNode *right = NULL;
+        if (node->num_keys >= BPTREE_MAX_KEYS) {
+            right = alloc_node(tree, true);
+            if (!right) { res.ok = false; return res; }
+        }
         for (uint16_t j = node->num_keys; j > pos; --j) {
             node->keys[j] = node->keys[j - 1u];
             node->values[j] = node->values[j - 1u];
@@ -101,12 +107,10 @@ static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNo
         node->num_keys++;
         tree->stats.key_count++;
 
-        if (node->num_keys <= BPTREE_MAX_KEYS)
+        if (!right)
             return res;
 
         /* Split leaf */
-        struct BPTreeNode *right = alloc_node(tree, true);
-        if (!right) { res.ok = false; return res; }
         uint16_t mid = node->num_keys / 2u;
         uint16_t right_cnt = (uint16_t)(node->num_keys - mid);
         for (uint16_t i = 0; i < right_cnt; ++i) {
@@ -131,6 +135,12 @@ static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNo
     if (!child_res.ok || !child_res.split)
         return child_res;
 
+    struct BPTreeNode *right = NULL;
+    if (node->num_keys >= BPTREE_MAX_KEYS) {
+        right = alloc_node(tree, false);
+        if (!right) { res.ok = false; return res; }
+    }
+
     /* Insert promoted key + right_child into this internal node */
     for (uint16_t j = node->num_keys; j > idx; --j) {
         node->keys[j] = node->keys[j - 1u];
@@ -140,12 +150,10 @@ static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNo
     node->children[idx + 1u] = child_res.right_child;
     node->num_keys++;
 
-    if (node->num_keys <= BPTREE_MAX_KEYS)
+    if (!right)
         return res;
 
     /* Split internal node */
-    struct BPTreeNode *right = alloc_node(tree, false);
-    if (!right) { res.ok = false; return res; }
     uint16_t mid = node->num_keys / 2u;
     uint64_t up_key = node->keys[mid];
     uint16_t right_cnt = (uint16_t)(node->num_keys - mid - 1u);
@@ -205,6 +213,13 @@ bool bptree_remove(struct BPTree *tree, uint64_t key, uint32_t value) {
                 }
                 leaf->num_keys--;
                 if (tree->stats.key_count > 0) tree->stats.key_count--;
+                if (leaf == tree->root && leaf->num_keys == 0) {
+                    bp_free(tree->root);
+                    tree->root = NULL;
+                    tree->stats.height = 0;
+                    if (tree->stats.node_count > 0) tree->stats.node_count--;
+                    if (tree->stats.leaf_count > 0) tree->stats.leaf_count--;
+                }
                 return true;
             }
         }

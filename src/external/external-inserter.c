@@ -39,8 +39,16 @@ static bool ensure_dir_path(const char *dir_path, uint32_t *out_parent) {
         char *end = NULL;
         unsigned long val = strtoul(dir_path, &end, 10);
         if (end && *end == '\0' && val >= MARIFS_ROOT_ID && val < MARIFS_MAX_ENTRIES) {
-            *out_parent = (uint32_t)val;
-            return true;
+            struct MariFSRequest check = {
+                .buf = NULL, .name = ".", .name_len = 1,
+                .parent_inode = (uint32_t)val, .buffer_size = 0, .is_directory = true,
+            };
+            struct MariFSDirItem dir_item;
+            if (marifs_lookup(check, &dir_item) == 0 && dir_item.file_type == FS_FT_DIR) {
+                *out_parent = (uint32_t)val;
+                return true;
+            }
+            return false;
         }
     }
     const char *p = dir_path;
