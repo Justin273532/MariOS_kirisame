@@ -39,6 +39,17 @@ static uint16_t  term_cells[VBE_TERM_ROWS * VBE_TERM_COLS];
 static uint8_t   term_cur_row = 0;
 static uint8_t   term_cur_col = 0;
 
+struct VbeTermOverlay {
+    bool    active;
+    uint8_t row;
+    uint8_t col;
+    uint8_t len;
+    uint8_t fg;
+    uint8_t bg;
+    char    text[VBE_TERM_COLS];
+};
+static struct VbeTermOverlay term_overlay;
+
 /* Full-color kernel scrollback ring buffer (512 lines x 80 colored cells = 80 KiB in kheap) */
 #define VBE_SCROLLBACK_MAX 512u
 static uint16_t *scrollback_ring = NULL;
@@ -190,12 +201,24 @@ bool vbe_load_wallpaper_from_fs(const char *name) {
     uint32_t expected = VBE_FRAME_PIXELS * 2u;
     if (item.size < expected) return false;
 
-    uint16_t *tmp = (uint16_t *)kmalloc(expected);
-    if (!tmp) return false;
-    int32_t got = marifs_read_offset(item.inode, 0, tmp, expected);
-    bool ok = (got == (int32_t)expected) && vbe_load_wallpaper_rgb565(tmp, VBE_FRAME_PIXELS);
-    kfree(tmp);
-    return ok;
+    static uint16_t chunk[4096u];
+    uint32_t done = 0;
+    while (done < VBE_FRAME_PIXELS) {
+        uint32_t take = VBE_FRAME_PIXELS - done;
+        if (take > 4096u) take = 4096u;
+        int32_t got = marifs_read_offset(item.inode, done * 2u, chunk, take * 2u);
+        if (got != (int32_t)(take * 2u))
+            return false;
+        for (uint32_t i = 0; i < take; ++i) {
+            uint16_t p = chunk[i];
+            uint32_t r = ((uint32_t)(p >> 11) & 0x1Fu) * 255u / 31u;
+            uint32_t g = ((uint32_t)(p >> 5) & 0x3Fu) * 255u / 63u;
+            uint32_t b = ((uint32_t)(p & 0x1Fu)) * 255u / 31u;
+            vbe_wall[done + i] = (r << 16) | (g << 8) | b;
+        }
+        done += take;
+    }
+    return true;
 }
 
 bool vbe_init(void) {
@@ -212,14 +235,27 @@ bool vbe_init(void) {
         lfb_phys = vga_dev.bar0 & 0xFFFFFFF0u;
 
     uint32_t frames_per_buf = (VBE_FRAME_BYTES + PAGE_FRAME_SIZE - 1u) / PAGE_FRAME_SIZE;
-    vbe_back = (uint32_t *)paging_alloc_kernel_frames(frames_per_buf);
-    vbe_wall = (uint32_t *)paging_alloc_kernel_frames(frames_per_buf);
-    if (!vbe_back || !vbe_wall)
+    if (page_manager_state.free_page_frame_count < frames_per_buf * 2u + 512u)
         return false;
 
-    vbe_lfb = (volatile uint32_t *)paging_map_mmio(lfb_phys, VBE_FRAME_BYTES);
-    if (!vbe_lfb)
+    vbe_back = (uint32_t *)paging_alloc_kernel_frames(frames_per_buf);
+    if (!vbe_back)
         return false;
+    vbe_wall = (uint32_t *)paging_alloc_kernel_frames(frames_per_buf);
+    if (!vbe_wall) {
+        paging_free_kernel_frames(vbe_back, frames_per_buf);
+        vbe_back = NULL;
+        return false;
+    }
+
+    vbe_lfb = (volatile uint32_t *)paging_map_mmio(lfb_phys, VBE_FRAME_BYTES);
+    if (!vbe_lfb) {
+        paging_free_kernel_frames(vbe_wall, frames_per_buf);
+        paging_free_kernel_frames(vbe_back, frames_per_buf);
+        vbe_wall = NULL;
+        vbe_back = NULL;
+        return false;
+    }
 
     bga_write(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
     bga_write(VBE_DISPI_INDEX_XRES, VBE_WIDTH);
@@ -232,6 +268,7 @@ bool vbe_init(void) {
     scrollback_head = 0;
     scrollback_count = 0;
     scroll_view_offset = 0;
+    memset(&term_overlay, 0, sizeof(term_overlay));
     vbe_generate_default_wallpaper();
     for (uint32_t i = 0; i < VBE_TERM_ROWS * VBE_TERM_COLS; ++i)
         term_cells[i] = 0x0F20u;
@@ -260,10 +297,12 @@ void vbe_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
     int32_t y0 = y < 0 ? 0 : y;
     int32_t x1 = (x + w > (int32_t)VBE_WIDTH) ? (int32_t)VBE_WIDTH : (x + w);
     int32_t y1 = (y + h > (int32_t)VBE_HEIGHT) ? (int32_t)VBE_HEIGHT : (y + h);
+    uint32_t span = (uint32_t)(x1 - x0);
+    if (!span) return;
     for (int32_t row = y0; row < y1; ++row) {
-        uint32_t *dst = vbe_back + (uint32_t)row * VBE_WIDTH + (uint32_t)x0;
-        for (int32_t col = x0; col < x1; ++col)
-            *dst++ = rgb;
+        void *dst = vbe_back + (uint32_t)row * VBE_WIDTH + (uint32_t)x0;
+        uint32_t cnt = span;
+        __asm__ volatile("cld; rep stosl" : "+D"(dst), "+c"(cnt) : "a"(rgb) : "memory");
     }
 }
 
@@ -298,6 +337,29 @@ void vbe_draw_char(int32_t x, int32_t y, char c, uint32_t fg_rgb, uint32_t bg_rg
             } else if (!transparent_bg) {
                 dst[px] = bg_rgb;
             }
+        }
+    }
+}
+
+void vbe_draw_char_clipped(int32_t x, int32_t y, char c, uint32_t fg_rgb,
+                           int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1) {
+    if (!vbe_back || !vbe_font_loaded) return;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > (int32_t)VBE_WIDTH) cx1 = (int32_t)VBE_WIDTH;
+    if (cy1 > (int32_t)VBE_HEIGHT) cy1 = (int32_t)VBE_HEIGHT;
+    if (x >= cx1 || x + 8 <= cx0 || y >= cy1 || y + 16 <= cy0) return;
+    const uint8_t *glyph = vbe_font[(uint8_t)c];
+    for (int32_t row = 0; row < 16; ++row) {
+        int32_t py = y + row;
+        if (py < cy0 || py >= cy1) continue;
+        uint8_t bits = glyph[row];
+        uint32_t *dst = vbe_back + (uint32_t)py * VBE_WIDTH;
+        for (int32_t col = 0; col < 8; ++col) {
+            int32_t px = x + col;
+            if (px < cx0 || px >= cx1) continue;
+            if (bits & (0x80u >> col))
+                dst[px] = fg_rgb;
         }
     }
 }
@@ -409,9 +471,8 @@ static uint16_t get_displayed_cell(uint8_t row, uint8_t col) {
     return 0x0F20u;
 }
 
-static void render_cell_to_backbuffer(uint8_t row, uint8_t col, bool show_cursor) {
+static void render_glyph_cell(uint8_t row, uint8_t col, uint16_t cell, bool show_cursor) {
     if (!vbe_back || !vbe_wall || row >= VBE_TERM_ROWS || col >= VBE_TERM_COLS) return;
-    uint16_t cell = get_displayed_cell(row, col);
     char ch = (char)(cell & 0xFFu);
     uint8_t fg_idx = (uint8_t)((cell >> 8) & 0x0Fu);
     uint8_t bg_idx = (uint8_t)((cell >> 12) & 0x0Fu);
@@ -424,8 +485,7 @@ static void render_cell_to_backbuffer(uint8_t row, uint8_t col, bool show_cursor
     for (int32_t r = 0; r < 16; ++r) {
         uint32_t off = (uint32_t)(py + r) * VBE_WIDTH + (uint32_t)px;
         if (bg_idx == 0) {
-            for (int32_t c = 0; c < 8; ++c)
-                vbe_back[off + (uint32_t)c] = vbe_wall[off + (uint32_t)c];
+            memcpy(vbe_back + off, vbe_wall + off, 8u * sizeof(uint32_t));
         } else {
             for (int32_t c = 0; c < 8; ++c)
                 vbe_back[off + (uint32_t)c] = alpha_blend(vbe_wall[off + (uint32_t)c], bg_rgb, 200u);
@@ -441,6 +501,33 @@ static void render_cell_to_backbuffer(uint8_t row, uint8_t col, bool show_cursor
     if (show_cursor && scroll_view_offset == 0) {
         /* Glowing golden Marisa underline cursor */
         vbe_fill_rect(px, py + 13, 8, 3, 0x00FFE066u);
+    }
+}
+
+static void render_cell_to_backbuffer(uint8_t row, uint8_t col, bool show_cursor) {
+    if (row >= VBE_TERM_ROWS || col >= VBE_TERM_COLS) return;
+    render_glyph_cell(row, col, get_displayed_cell(row, col), show_cursor);
+}
+
+static void render_overlay_to_backbuffer(void) {
+    if (!term_overlay.active || fs_active || scroll_view_offset != 0) return;
+    for (uint8_t i = 0; i < term_overlay.len; ++i) {
+        uint8_t cc = (uint8_t)(term_overlay.col + i);
+        uint16_t cell = (uint16_t)(uint8_t)term_overlay.text[i] |
+                        ((uint16_t)(term_overlay.fg & 0x0Fu) << 8) |
+                        ((uint16_t)(term_overlay.bg & 0x0Fu) << 12);
+        render_glyph_cell(term_overlay.row, cc, cell, false);
+    }
+}
+
+static void render_overlay_if_hit(uint8_t row, uint8_t col) {
+    if (!term_overlay.active || fs_active || scroll_view_offset != 0) return;
+    if (row == term_overlay.row && col >= term_overlay.col && col < term_overlay.col + term_overlay.len) {
+        uint8_t idx = (uint8_t)(col - term_overlay.col);
+        uint16_t cell = (uint16_t)(uint8_t)term_overlay.text[idx] |
+                        ((uint16_t)(term_overlay.fg & 0x0Fu) << 8) |
+                        ((uint16_t)(term_overlay.bg & 0x0Fu) << 12);
+        render_glyph_cell(row, col, cell, false);
     }
 }
 
@@ -495,6 +582,7 @@ void vbe_term_draw_cell(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg
     int32_t px = (int32_t)col * 8;
     int32_t py = (int32_t)row * 16;
     render_cell_to_backbuffer(row, col, row == term_cur_row && col == term_cur_col);
+    render_overlay_if_hit(row, col);
     if (compositor_window_count && compositor_window_count() > 0 && compositor_composite_rect)
         compositor_composite_rect(px, py, 8, 16);
     vbe_present_rect(px, py, 8, 16);
@@ -503,14 +591,38 @@ void vbe_term_draw_cell(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg
 void vbe_term_draw_span(uint8_t row, uint8_t col, const char *text, uint8_t len, uint8_t fg, uint8_t bg) {
     if (!vbe_active || !text || !len || row >= VBE_TERM_ROWS || col >= VBE_TERM_COLS) return;
     if (len > VBE_TERM_COLS - col) len = (uint8_t)(VBE_TERM_COLS - col);
+
+    bool all_blank = true;
     for (uint8_t i = 0; i < len; ++i) {
-        uint8_t cc = (uint8_t)(col + i);
-        term_cells[(uint32_t)row * VBE_TERM_COLS + cc] =
-            (uint16_t)(uint8_t)text[i] | ((uint16_t)(fg & 0x0Fu) << 8) | ((uint16_t)(bg & 0x0Fu) << 12);
-        if (!fs_active && scroll_view_offset == 0)
-            render_cell_to_backbuffer(row, cc, row == term_cur_row && cc == term_cur_col);
+        if (text[i] != ' ' && text[i] != '\0') { all_blank = false; break; }
     }
+
+    bool had_old = term_overlay.active;
+    uint8_t old_r = term_overlay.row, old_c = term_overlay.col, old_l = term_overlay.len;
+
+    if (all_blank) {
+        term_overlay.active = false;
+        if (!fs_active && scroll_view_offset == 0) {
+            if (had_old)
+                vbe_term_redraw_rect((int32_t)old_c * 8, (int32_t)old_r * 16, (int32_t)old_l * 8, 16);
+            vbe_term_redraw_rect((int32_t)col * 8, (int32_t)row * 16, (int32_t)len * 8, 16);
+        }
+        return;
+    }
+
+    term_overlay.active = true;
+    term_overlay.row = row;
+    term_overlay.col = col;
+    term_overlay.len = len;
+    term_overlay.fg = fg;
+    term_overlay.bg = bg;
+    memcpy(term_overlay.text, text, len);
+
     if (fs_active || scroll_view_offset != 0) return;
+    if (had_old && (old_r != row || old_c != col || old_l != len))
+        vbe_term_redraw_rect((int32_t)old_c * 8, (int32_t)old_r * 16, (int32_t)old_l * 8, 16);
+
+    render_overlay_to_backbuffer();
     int32_t px = (int32_t)col * 8;
     int32_t py = (int32_t)row * 16;
     int32_t pw = (int32_t)len * 8;
@@ -527,7 +639,9 @@ void vbe_term_set_cursor(uint8_t row, uint8_t col) {
     term_cur_col = col;
     if (fs_active || scroll_view_offset != 0) return;
     render_cell_to_backbuffer(old_r, old_c, false);
+    render_overlay_if_hit(old_r, old_c);
     render_cell_to_backbuffer(row, col, true);
+    render_overlay_if_hit(row, col);
     if (compositor_window_count && compositor_window_count() > 0 && compositor_composite_rect) {
         compositor_composite_rect((int32_t)old_c * 8, (int32_t)old_r * 16, 8, 16);
         compositor_composite_rect((int32_t)col * 8, (int32_t)row * 16, 8, 16);
@@ -542,10 +656,49 @@ void vbe_term_redraw_all(void) {
         for (uint8_t c = 0; c < VBE_TERM_COLS; ++c)
             render_cell_to_backbuffer(r, c, scroll_view_offset == 0 && r == term_cur_row && c == term_cur_col);
     }
+    render_overlay_to_backbuffer();
     vbe_draw_taskbar();
     if (compositor_window_count && compositor_window_count() > 0 && compositor_composite_on_vbe)
         compositor_composite_on_vbe();
     vbe_present();
+}
+
+void vbe_term_redraw_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
+    if (!vbe_active || fs_active || rw <= 0 || rh <= 0) return;
+    int32_t x0 = rx < 0 ? 0 : rx;
+    int32_t y0 = ry < 0 ? 0 : ry;
+    int32_t x1 = (rx + rw > (int32_t)VBE_WIDTH) ? (int32_t)VBE_WIDTH : (rx + rw);
+    int32_t y1 = (ry + rh > (int32_t)VBE_HEIGHT) ? (int32_t)VBE_HEIGHT : (ry + rh);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    int32_t dx0 = x0, dy0 = y0, dx1 = x1, dy1 = y1;
+    if (y0 < (int32_t)VBE_TASKBAR_Y) {
+        int32_t term_y1 = y1 > (int32_t)VBE_TASKBAR_Y ? (int32_t)VBE_TASKBAR_Y : y1;
+        int32_t cr0 = y0 / 16;
+        int32_t cr1 = (term_y1 + 15) / 16;
+        int32_t cc0 = x0 / 8;
+        int32_t cc1 = (x1 + 7) / 8;
+        if (cr1 > (int32_t)VBE_TERM_ROWS) cr1 = (int32_t)VBE_TERM_ROWS;
+        if (cc1 > (int32_t)VBE_TERM_COLS) cc1 = (int32_t)VBE_TERM_COLS;
+        for (int32_t r = cr0; r < cr1; ++r) {
+            for (int32_t c = cc0; c < cc1; ++c)
+                render_cell_to_backbuffer((uint8_t)r, (uint8_t)c,
+                                          scroll_view_offset == 0 && r == term_cur_row && c == term_cur_col);
+        }
+        dx0 = cc0 * 8;
+        dx1 = cc1 * 8;
+        dy0 = cr0 * 16;
+        if (y1 <= (int32_t)VBE_TASKBAR_Y) dy1 = cr1 * 16;
+        if (term_overlay.active && scroll_view_offset == 0 &&
+            (int32_t)term_overlay.row >= cr0 && (int32_t)term_overlay.row < cr1) {
+            render_overlay_to_backbuffer();
+        }
+    }
+    if (y1 > (int32_t)VBE_TASKBAR_Y)
+        vbe_draw_taskbar();
+    if (compositor_window_count && compositor_window_count() > 0 && compositor_composite_rect)
+        compositor_composite_rect(dx0, dy0, dx1 - dx0, dy1 - dy0);
+    vbe_present_rect(dx0, dy0, dx1 - dx0, dy1 - dy0);
 }
 
 void vbe_term_clear(void) {
@@ -745,20 +898,28 @@ bool vbe_set_palette(uint32_t caller_pid, const uint8_t *palette_rgb768) {
 bool vbe_blit_mode13h(uint32_t caller_pid, const uint8_t *pixels320x200) {
     if (!vbe_active || !fs_active || fs_owner_pid != caller_pid || !pixels320x200 || !vbe_lfb)
         return false;
-    /* Blit 320x200 scaled 2x -> 640x400 centered vertically (y=40..439) directly to LFB */
+    /* Blit 320x200 scaled 2x -> 640x400 centered vertically (y=40..439) via burst rep movsl */
+    static uint32_t line_buf[VBE_WIDTH];
     const uint32_t y_offset = 40u;
     for (uint32_t y = 0; y < 200u; ++y) {
         const uint8_t *src = pixels320x200 + y * 320u;
-        volatile uint32_t *dst0 = vbe_lfb + (y_offset + y * 2u) * VBE_WIDTH;
-        volatile uint32_t *dst1 = dst0 + VBE_WIDTH;
+        uint32_t *out = line_buf;
         for (uint32_t x = 0; x < 320u; ++x) {
             uint32_t c = fs_palette32[src[x]];
-            uint32_t x2 = x * 2u;
-            dst0[x2] = c;
-            dst0[x2 + 1u] = c;
-            dst1[x2] = c;
-            dst1[x2 + 1u] = c;
+            out[0] = c;
+            out[1] = c;
+            out += 2;
         }
+        volatile uint32_t *dst0 = vbe_lfb + (y_offset + y * 2u) * VBE_WIDTH;
+        volatile uint32_t *dst1 = dst0 + VBE_WIDTH;
+        void *d0 = (void *)dst0;
+        const void *s0 = line_buf;
+        uint32_t n0 = VBE_WIDTH;
+        __asm__ volatile("cld; rep movsl" : "+D"(d0), "+S"(s0), "+c"(n0) : : "memory");
+        void *d1 = (void *)dst1;
+        const void *s1 = line_buf;
+        uint32_t n1 = VBE_WIDTH;
+        __asm__ volatile("cld; rep movsl" : "+D"(d1), "+S"(s1), "+c"(n1) : : "memory");
     }
     return true;
 }
@@ -832,10 +993,10 @@ bool vbe_blit_rgb32(uint32_t caller_pid, const uint32_t *pixels, uint32_t w, uin
     uint32_t cw = (w < VBE_WIDTH) ? w : VBE_WIDTH;
     uint32_t ch = (h < VBE_HEIGHT) ? h : VBE_HEIGHT;
     for (uint32_t y = 0; y < ch; ++y) {
-        volatile uint32_t *dst = vbe_lfb + (oy + y) * VBE_WIDTH + ox;
-        const uint32_t *src = pixels + y * w;
-        for (uint32_t x = 0; x < cw; ++x)
-            dst[x] = src[x];
+        void *dst = (void *)(vbe_lfb + (oy + y) * VBE_WIDTH + ox);
+        const void *src = pixels + y * w;
+        uint32_t cnt = cw;
+        __asm__ volatile("cld; rep movsl" : "+D"(dst), "+S"(src), "+c"(cnt) : : "memory");
     }
     return true;
 }

@@ -29,6 +29,7 @@ static int32_t  focused_win = -1; /* -1 = shell has keyboard focus */
 static int32_t  drag_win = -1;
 static int32_t  drag_off_x = 0;
 static int32_t  drag_off_y = 0;
+static int32_t  mouse_capture_win = -1;
 static uint8_t  prev_mouse_buttons = 0;
 
 void compositor_init(void) {
@@ -36,6 +37,7 @@ void compositor_init(void) {
     z_count = 0;
     focused_win = -1;
     drag_win = -1;
+    mouse_capture_win = -1;
     prev_mouse_buttons = 0;
 }
 
@@ -86,6 +88,86 @@ uint32_t compositor_window_count(void) {
     return z_count;
 }
 
+bool compositor_get_window_dims(uint32_t caller_pid, int32_t win_id, uint32_t *out_w, uint32_t *out_h) {
+    if (win_id < 0 || win_id >= (int32_t)COMPOSITOR_MAX_WINDOWS) return false;
+    struct CompositorWindow *w = &windows[win_id];
+    if (!w->used || w->owner_pid != caller_pid) return false;
+    if (out_w) *out_w = w->w;
+    if (out_h) *out_h = w->h;
+    return true;
+}
+
+static void fill_rect_clipped(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb,
+                              int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1) {
+    int32_t x0 = x > cx0 ? x : cx0;
+    int32_t y0 = y > cy0 ? y : cy0;
+    int32_t x1 = (x + w) < cx1 ? (x + w) : cx1;
+    int32_t y1 = (y + h) < cy1 ? (y + h) : cy1;
+    if (x0 < x1 && y0 < y1)
+        vbe_fill_rect(x0, y0, x1 - x0, y1 - y0, rgb);
+}
+
+static void blend_rect_clipped(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb, uint8_t alpha,
+                               int32_t cx0, int32_t cy0, int32_t cx1, int32_t cy1) {
+    int32_t x0 = x > cx0 ? x : cx0;
+    int32_t y0 = y > cy0 ? y : cy0;
+    int32_t x1 = (x + w) < cx1 ? (x + w) : cx1;
+    int32_t y1 = (y + h) < cy1 ? (y + h) : cy1;
+    if (x0 < x1 && y0 < y1)
+        vbe_blend_rect(x0, y0, x1 - x0, y1 - y0, rgb, alpha);
+}
+
+static void draw_window_clipped(uint32_t *back, struct CompositorWindow *w, bool is_focus,
+                                int32_t rx0, int32_t ry0, int32_t rx1, int32_t ry1) {
+    int32_t fx = w->x;
+    int32_t fy = w->y;
+    int32_t fw = (int32_t)w->w + 4;
+    int32_t fh = (int32_t)w->h + (int32_t)COMPOSITOR_TITLEBAR_H + 4;
+    if (fx + fw + 4 <= rx0 || fx >= rx1 || fy + fh + 4 <= ry0 || fy >= ry1)
+        return;
+
+    /* Soft drop shadow (clipped so untouched regions never double-darken) */
+    blend_rect_clipped(fx + 4, fy + 4, fw, fh, 0x00000000u, 110u, rx0, ry0, rx1, ry1);
+
+    /* Outer window border */
+    uint32_t border = is_focus ? 0x00FFE066u : 0x0052648Cu;
+    fill_rect_clipped(fx, fy, fw, fh, border, rx0, ry0, rx1, ry1);
+
+    /* Titlebar */
+    uint32_t tb_bg = is_focus ? 0x00263668u : 0x001A223Cu;
+    fill_rect_clipped(fx + 2, fy + 2, (int32_t)w->w, (int32_t)COMPOSITOR_TITLEBAR_H - 2, tb_bg, rx0, ry0, rx1, ry1);
+    int32_t bx = fx + (int32_t)w->w - 16;
+    int32_t by = fy + 3;
+    int32_t title_clip_x1 = bx < rx1 ? bx : rx1;
+    uint32_t title_fg = is_focus ? 0x00FFE066u : 0x00B8C8E4u;
+    for (uint32_t ti = 0; w->title[ti]; ++ti) {
+        vbe_draw_char_clipped(fx + 8 + (int32_t)ti * 8, fy + 3, w->title[ti], title_fg,
+                              rx0, ry0, title_clip_x1, ry1);
+    }
+
+    /* Close [X] button at top-right */
+    fill_rect_clipped(bx, by, 15, 14, 0x00D94352u, rx0, ry0, rx1, ry1);
+    vbe_draw_char_clipped(bx + 4, by - 1, 'X', 0x00FFFFFFu, rx0, ry0, rx1, ry1);
+
+    /* Clipped client RGB32 pixel buffer */
+    if (w->pixels) {
+        int32_t cx0 = fx + 2;
+        int32_t cy0 = fy + (int32_t)COMPOSITOR_TITLEBAR_H;
+        int32_t bx0 = cx0 > rx0 ? cx0 : rx0;
+        int32_t by0 = cy0 > ry0 ? cy0 : ry0;
+        int32_t bx1 = (cx0 + (int32_t)w->w) < rx1 ? (cx0 + (int32_t)w->w) : rx1;
+        int32_t by1 = (cy0 + (int32_t)w->h) < ry1 ? (cy0 + (int32_t)w->h) : ry1;
+        if (bx0 < bx1 && by0 < by1) {
+            uint32_t span_bytes = (uint32_t)(bx1 - bx0) * sizeof(uint32_t);
+            for (int32_t py = by0; py < by1; ++py) {
+                uint32_t *dst = back + (uint32_t)py * VBE_WIDTH + (uint32_t)bx0;
+                const uint32_t *src = w->pixels + (uint32_t)(py - cy0) * w->w + (uint32_t)(bx0 - cx0);
+                memcpy(dst, src, span_bytes);
+            }
+        }
+    }
+}
+
 void compositor_composite_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
     if (!vbe_is_active() || vbe_is_fullscreen() || z_count == 0 || rw <= 0 || rh <= 0) return;
     uint32_t *back = vbe_get_backbuffer();
@@ -100,82 +182,25 @@ void compositor_composite_rect(int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
         int32_t id = z_order[zi];
         if (id < 0 || id >= (int32_t)COMPOSITOR_MAX_WINDOWS || !windows[id].used) continue;
         struct CompositorWindow *w = &windows[id];
-        int32_t fx = w->x;
-        int32_t fy = w->y;
-        int32_t fw = (int32_t)w->w + 4;
-        int32_t fh = (int32_t)w->h + (int32_t)COMPOSITOR_TITLEBAR_H + 4;
-        if (fx >= rx1 || fx + fw <= rx0 || fy >= ry1 || fy + fh <= ry0) continue;
-
-        /* If dirty rect hits the titlebar or border, redraw the frame; if client-only, blit clipped pixels! */
-        int32_t cx0 = fx + 2;
-        int32_t cy0 = fy + (int32_t)COMPOSITOR_TITLEBAR_H;
+        int32_t cx0 = w->x + 2;
+        int32_t cy0 = w->y + (int32_t)COMPOSITOR_TITLEBAR_H;
         int32_t cx1 = cx0 + (int32_t)w->w;
         int32_t cy1 = cy0 + (int32_t)w->h;
         if (w->pixels && rx0 >= cx0 && ry0 >= cy0 && rx1 <= cx1 && ry1 <= cy1) {
+            uint32_t span_bytes = (uint32_t)(rx1 - rx0) * sizeof(uint32_t);
             for (int32_t py = ry0; py < ry1; ++py) {
                 uint32_t *dst = back + (uint32_t)py * VBE_WIDTH + (uint32_t)rx0;
                 const uint32_t *src = w->pixels + (uint32_t)(py - cy0) * w->w + (uint32_t)(rx0 - cx0);
-                for (int32_t px = rx0; px < rx1; ++px)
-                    *dst++ = *src++;
+                memcpy(dst, src, span_bytes);
             }
         } else {
-            compositor_composite_on_vbe();
-            return;
+            draw_window_clipped(back, w, id == focused_win, rx0, ry0, rx1, ry1);
         }
     }
 }
 
 void compositor_composite_on_vbe(void) {
-    if (!vbe_is_active() || vbe_is_fullscreen()) return;
-    uint32_t *back = vbe_get_backbuffer();
-    if (!back) return;
-
-    for (uint32_t zi = 0; zi < z_count; ++zi) {
-        int32_t id = z_order[zi];
-        if (id < 0 || id >= (int32_t)COMPOSITOR_MAX_WINDOWS || !windows[id].used) continue;
-        struct CompositorWindow *w = &windows[id];
-        bool is_focus = (id == focused_win);
-
-        int32_t fx = w->x;
-        int32_t fy = w->y;
-        int32_t fw = (int32_t)w->w + 4;
-        int32_t fh = (int32_t)w->h + (int32_t)COMPOSITOR_TITLEBAR_H + 4;
-
-        /* Soft drop shadow */
-        vbe_blend_rect(fx + 4, fy + 4, fw, fh, 0x00000000u, 110u);
-
-        /* Outer window border */
-        uint32_t border = is_focus ? 0x00FFE066u : 0x0052648Cu;
-        vbe_fill_rect(fx, fy, fw, fh, border);
-
-        /* Titlebar gradient bar */
-        uint32_t tb_bg = is_focus ? 0x00263668u : 0x001A223Cu;
-        vbe_fill_rect(fx + 2, fy + 2, (int32_t)w->w, (int32_t)COMPOSITOR_TITLEBAR_H - 2, tb_bg);
-        vbe_draw_text(fx + 8, fy + 3, w->title, is_focus ? 0x00FFE066u : 0x00B8C8E4u, tb_bg, true);
-
-        /* Close [X] button at top-right */
-        int32_t bx = fx + (int32_t)w->w - 16;
-        int32_t by = fy + 3;
-        vbe_fill_rect(bx, by, 15, 14, 0x00D94352u);
-        vbe_draw_char(bx + 4, by - 1, 'X', 0x00FFFFFFu, 0, true);
-
-        /* Blit client RGB32 pixel buffer */
-        if (w->pixels) {
-            int32_t cx = fx + 2;
-            int32_t cy = fy + (int32_t)COMPOSITOR_TITLEBAR_H;
-            for (uint32_t row = 0; row < w->h; ++row) {
-                int32_t py = cy + (int32_t)row;
-                if (py < 0 || py >= (int32_t)VBE_TASKBAR_Y) continue;
-                uint32_t *dst = back + (uint32_t)py * VBE_WIDTH;
-                const uint32_t *src = w->pixels + row * w->w;
-                for (uint32_t col = 0; col < w->w; ++col) {
-                    int32_t px = cx + (int32_t)col;
-                    if (px >= 0 && px < (int32_t)VBE_WIDTH)
-                        dst[px] = src[col];
-                }
-            }
-        }
-    }
+    compositor_composite_rect(0, 0, (int32_t)VBE_WIDTH, (int32_t)VBE_TASKBAR_Y);
 }
 
 int32_t compositor_create_window(uint32_t owner_pid, int32_t x, int32_t y,
@@ -245,6 +270,7 @@ bool compositor_destroy_window(uint32_t caller_pid, int32_t win_id) {
     z_remove(win_id);
     if (focused_win == win_id) focused_win = -1;
     if (drag_win == win_id) drag_win = -1;
+    if (mouse_capture_win == win_id) mouse_capture_win = -1;
     vbe_term_redraw_all();
     return true;
 }
@@ -258,6 +284,7 @@ void compositor_destroy_by_pid(uint32_t pid) {
             z_remove((int32_t)i);
             if (focused_win == (int32_t)i) focused_win = -1;
             if (drag_win == (int32_t)i) drag_win = -1;
+            if (mouse_capture_win == (int32_t)i) mouse_capture_win = -1;
             changed = true;
         }
     }
@@ -280,33 +307,49 @@ bool compositor_poll_event(uint32_t caller_pid, int32_t win_id, struct UserWinEv
 
 /*
  * compositor_handle_mouse: Routes mouse events top-down through Z-ordered GUI
- * windows—handling titlebar dragging, [X] close button, focus switching (or
- * returning focus to the shell on desktop click), and client mouse events.
+ * windows—handling dirty-rect titlebar dragging, [X] close button, focus switching,
+ * mouse-button capture across client boundaries, and client mouse events.
  */
 void compositor_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
     if (!vbe_is_active() || vbe_is_fullscreen()) return;
-    bool left_now = (buttons & 1u) != 0;
-    bool left_was = (prev_mouse_buttons & 1u) != 0;
+    uint8_t prev_buttons = prev_mouse_buttons;
     prev_mouse_buttons = buttons;
+    bool left_now = (buttons & 1u) != 0;
+    bool left_was = (prev_buttons & 1u) != 0;
+    uint8_t newly_pressed  = (uint8_t)(buttons & ~prev_buttons);
+    uint8_t newly_released = (uint8_t)(prev_buttons & ~buttons);
 
-    /* Active titlebar drag */
+    /* Active titlebar drag (redraw only union of old + new window rects!) */
     if (drag_win >= 0) {
         if (!left_now || !windows[drag_win].used) {
             drag_win = -1;
         } else {
             struct CompositorWindow *w = &windows[drag_win];
+            int32_t old_x = w->x;
+            int32_t old_y = w->y;
             int32_t nx = x - drag_off_x;
             int32_t ny = y - drag_off_y;
             if (nx < 0) nx = 0;
             if (ny < 0) ny = 0;
             if (nx > (int32_t)VBE_WIDTH - 48) nx = (int32_t)VBE_WIDTH - 48;
             if (ny > (int32_t)VBE_TASKBAR_Y - 24) ny = (int32_t)VBE_TASKBAR_Y - 24;
-            w->x = nx;
-            w->y = ny;
-            vbe_term_redraw_all();
+            if (nx != old_x || ny != old_y) {
+                int32_t fw = (int32_t)w->w + 8;
+                int32_t fh = (int32_t)w->h + (int32_t)COMPOSITOR_TITLEBAR_H + 8;
+                int32_t ux0 = old_x < nx ? old_x : nx;
+                int32_t uy0 = old_y < ny ? old_y : ny;
+                int32_t ux1 = (old_x > nx ? old_x : nx) + fw;
+                int32_t uy1 = (old_y > ny ? old_y : ny) + fh;
+                w->x = nx;
+                w->y = ny;
+                vbe_term_redraw_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+            }
             return;
         }
     }
+
+    if (mouse_capture_win >= 0 && !windows[mouse_capture_win].used)
+        mouse_capture_win = -1;
 
     /* Hit test top-down */
     int32_t hit = -1;
@@ -337,6 +380,7 @@ void compositor_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
                 drag_off_x = x - w->x;
                 drag_off_y = y - w->y;
             } else {
+                mouse_capture_win = hit;
                 struct UserWinEvent ev = {
                     .type = WIN_EVENT_MOUSE_DOWN, .buttons = buttons,
                     .mx = (int16_t)(x - (w->x + 2)),
@@ -347,16 +391,36 @@ void compositor_handle_mouse(int32_t x, int32_t y, uint8_t buttons) {
             vbe_term_redraw_all();
         } else {
             /* Clicked desktop/shell area -> return focus to shell! */
+            mouse_capture_win = -1;
             if (focused_win != -1) {
                 focused_win = -1;
                 vbe_term_redraw_all();
             }
         }
+    } else if (mouse_capture_win >= 0) {
+        struct CompositorWindow *w = &windows[mouse_capture_win];
+        struct UserWinEvent ev = {
+            .type = newly_released ? WIN_EVENT_MOUSE_UP :
+                    (newly_pressed ? WIN_EVENT_MOUSE_DOWN : WIN_EVENT_MOUSE_MOVE),
+            .buttons = buttons,
+            .mx = (int16_t)(x - (w->x + 2)),
+            .my = (int16_t)(y - (w->y + (int32_t)COMPOSITOR_TITLEBAR_H)),
+        };
+        win_push_event(w, ev);
+        if (buttons == 0)
+            mouse_capture_win = -1;
     } else if (hit >= 0 && hit == focused_win) {
         struct CompositorWindow *w = &windows[hit];
         if (y >= w->y + (int32_t)COMPOSITOR_TITLEBAR_H) {
+            uint8_t ev_type = WIN_EVENT_MOUSE_MOVE;
+            if (newly_pressed) {
+                ev_type = WIN_EVENT_MOUSE_DOWN;
+                mouse_capture_win = hit;
+            } else if (newly_released) {
+                ev_type = WIN_EVENT_MOUSE_UP;
+            }
             struct UserWinEvent ev = {
-                .type = (!left_now && left_was) ? WIN_EVENT_MOUSE_UP : WIN_EVENT_MOUSE_MOVE,
+                .type = ev_type,
                 .buttons = buttons,
                 .mx = (int16_t)(x - (w->x + 2)),
                 .my = (int16_t)(y - (w->y + (int32_t)COMPOSITOR_TITLEBAR_H)),

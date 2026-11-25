@@ -104,7 +104,13 @@ void framebuffer_putc(char c, uint8_t color) {
         if (terminal_col) framebuffer_write((uint8_t)terminal_row, (uint8_t)--terminal_col, ' ', color, 0);
     } else if (terminal_col == FRAMEBUFFER_WIDTH) { ++terminal_row; terminal_col = 0; }
     framebuffer_scroll_if_needed();
-    if (paint) framebuffer_write((uint8_t)terminal_row, (uint8_t)terminal_col++, c, color, 0);
-    framebuffer_set_cursor((uint8_t)terminal_row,
-                           (uint8_t)(terminal_col < FRAMEBUFFER_WIDTH ? terminal_col : FRAMEBUFFER_WIDTH - 1));
+    if (paint) {
+        framebuffer_write((uint8_t)terminal_row, (uint8_t)terminal_col++, c, color, 0);
+        if (terminal_col >= FRAMEBUFFER_WIDTH) {
+            terminal_col = 0;
+            ++terminal_row;
+            framebuffer_scroll_if_needed();
+        }
+    }
+    framebuffer_set_cursor((uint8_t)terminal_row, (uint8_t)terminal_col);
 }
