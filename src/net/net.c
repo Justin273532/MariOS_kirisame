@@ -82,6 +82,10 @@ static uint32_t stat_tx = 0, stat_rx = 0, stat_udp_tx = 0, stat_udp_rx = 0;
 static struct ARPEntry  arp_table[ARP_TABLE_SIZE];
 static struct UDPSocket udp_sockets[UDP_MAX_SOCKETS];
 
+/*
+ * ipv4_checksum: Computes the standard RFC 1071 16-bit one's-complement internet
+ * checksum over `buf` (returns network byte order).
+ */
 static uint16_t ipv4_checksum(const void *buf, uint32_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     uint32_t sum = 0;
@@ -181,6 +185,11 @@ void net_poll(void) {
     rtl8139_poll();
 }
 
+/*
+ * net_handle_rx_frame: Ingress Ethernet frame dispatcher called by RTL8139.
+ * Parses EtherType: updates the ARP cache and answers ARP requests for `my_ip`,
+ * or validates IPv4 headers and routes ICMP echo (ping) and UDP datagrams.
+ */
 void net_handle_rx_frame(const uint8_t *frame, uint16_t length) {
     if (!frame || length < sizeof(struct EthHeader)) return;
     ++stat_rx;

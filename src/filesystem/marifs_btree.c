@@ -50,6 +50,10 @@ void bptree_clear(struct BPTree *tree) {
     memset(tree, 0, sizeof(*tree));
 }
 
+/*
+ * find_leaf: Descends the Order-8 B+ Tree from root to the leaf node that
+ * should contain `key`, counting tree hops for `find -v` / `fsinfo` diagnostics.
+ */
 static struct BPTreeNode *find_leaf(struct BPTree *tree, uint64_t key, uint32_t *hops) {
     struct BPTreeNode *cur = tree->root;
     uint32_t h = 0;
@@ -71,6 +75,12 @@ struct InsertResult {
     bool               ok;
 };
 
+/*
+ * insert_recursive: Recursive B+ Tree insertion with bottom-up node splitting.
+ * Inserts `(key, value)` into a sorted leaf; if `num_keys` exceeds BPTREE_MAX_KEYS,
+ * splits the leaf (keeping a copy of `right->keys[0]` as promoted key and linking
+ * `next_leaf`) or splits an internal node (pushing the middle key upward).
+ */
 static struct InsertResult insert_recursive(struct BPTree *tree, struct BPTreeNode *node,
                                             uint64_t key, uint32_t value) {
     struct InsertResult res = { .split = false, .promoted_key = 0, .right_child = NULL, .ok = true };

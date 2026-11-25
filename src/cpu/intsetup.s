@@ -3,6 +3,12 @@ section .text
 extern main_interrupt_handler
 global isr_stub_table
 
+; call_generic_handler: Common assembly trampoline reached by all 64 IDT stubs.
+; Saves segment registers + general-purpose registers (PUSHAD) to build a
+; 68-byte InterruptFrame, fixes ESP for Ring-3 -> Ring-0 traps, switches to
+; kernel data segments (0x10), copies the frame onto a 16-byte-aligned stack
+; for C `main_interrupt_handler()`, writes back EAX as the syscall/ISR return
+; value, restores all registers, pops int_number + error_code, and runs `iret`.
 call_generic_handler:
     ; Four dword segment slots, then PUSHAD's edi,esi,ebp,esp,ebx,edx,ecx,eax.
     push ds

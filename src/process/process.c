@@ -81,6 +81,11 @@ static void pcb_free_io(struct ProcessControlBlock *pcb) {
     pcb->io.capture_stdout = false;
 }
 
+/*
+ * process_stdout_write: Appends a process's stdout bytes into a dynamically
+ * growing kernel buffer (up to 2 MiB) when `capture_stdout` is enabled (for
+ * shell pipelines `cmd1 | cmd2`).
+ */
 void process_stdout_write(struct ProcessControlBlock *pcb, const char *data, uint32_t len) {
     if (!pcb || !pcb->io.capture_stdout || !data || !len) return;
     uint32_t need = pcb->io.stdout_len + len;
@@ -103,6 +108,11 @@ void process_stdout_write(struct ProcessControlBlock *pcb, const char *data, uin
     pcb->io.stdout_len += len;
 }
 
+/*
+ * process_sbrk: Implements SYS_SBRK for user-space `umalloc`. Moves `heap_break`
+ * up/down while staying below the user stack guard, reserving new pages lazily
+ * as DEMAND_ZERO so physical RAM is only consumed when the heap is touched.
+ */
 void *process_sbrk(struct ProcessControlBlock *pcb, int32_t increment) {
     if (!pcb || !pcb->context.page_directory_virtual_addr)
         return (void *)(uintptr_t)-1;
@@ -134,7 +144,12 @@ void *process_sbrk(struct ProcessControlBlock *pcb, int32_t increment) {
     return (void *)(uintptr_t)old_brk;
 }
 
-/* Load an MXEF executable with hardware page protection (.text/.rodata Read-Only, .data/.bss RW) */
+/*
+ * load_mxef_image: Validates and loads an MXEF executable into `new_pd`.
+ * - `.bss` (NOBITS) sections are reserved lazily as demand-zero RW pages.
+ * - `.text`/`.rodata`/`.data` are loaded eagerly from MariFS, and non-writable
+ *   sections (`.text`/`.rodata`) are locked Read-Only in hardware (PTE.RW=0).
+ */
 static int32_t load_mxef_image(struct PageDirectory *new_pd, struct ProcessControlBlock *new_pcb,
                                uint32_t file_id, uint32_t file_size,
                                uint32_t *out_entry, uint32_t *out_heap_start) {
@@ -233,6 +248,15 @@ static int32_t load_legacy_image(struct PageDirectory *new_pd, struct ProcessCon
     return PROCESS_CREATE_SUCCESS;
 }
 
+/*
+ * process_create_user_process_ex: Full Ring-3 process loader.
+ * 1. Looks up the executable in MariFS and copies argv/stdin into kernel heap
+ *    *before* switching CR3 (since caller's user pointers won't be mapped in new_pd).
+ * 2. Creates a new PageDirectory, switches CR3 to it, and loads MXEF/legacy code.
+ * 3. Allocates the Ring-3 stack and pushes `argc`, `argv[]`, and arg strings
+ *    matching the layout expected by `crt0.s`.
+ * 4. Initializes Ring-3 Context (CS=0x1B, DS/ES/FS/GS=0x23, IF=1) and marks READY.
+ */
 int32_t process_create_user_process_ex(struct MariFSRequest request,
                                        uint32_t argc, const char *const *argv,
                                        uint32_t cwd_inode,
@@ -437,6 +461,11 @@ static void wake_waiting_parent(uint32_t child_pid) {
     }
 }
 
+/*
+ * release_process_resources: Tears down hardware/kernel resources owned by a
+ * dying process (VGA graphics mode + SB16 audio if owned, GUI windows, tracked
+ * user pages, and the process's PageDirectory after switching CR3 back to kernel).
+ */
 static void release_process_resources(struct ProcessControlBlock *pcb) {
     uint32_t pid = pcb->metadata.pid;
     if (vga_get_owner_pid() == pid) {
@@ -454,6 +483,11 @@ static void release_process_resources(struct ProcessControlBlock *pcb) {
     pcb->context.page_directory_virtual_addr = NULL;
 }
 
+/*
+ * process_exit_current: Handles SYS_EXIT for the currently running process.
+ * Releases memory/devices immediately; if a parent may `waitpid` or read
+ * captured stdout, transitions to ZOMBIE and wakes the parent, else frees PCB.
+ */
 void process_exit_current(int32_t exit_code) {
     struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
     if (!cur) return;
@@ -481,6 +515,10 @@ void process_exit_current(int32_t exit_code) {
     }
 }
 
+/*
+ * process_reap_zombie: Collects a ZOMBIE child's exit code and captured stdout
+ * buffer (for pipelines) and frees its PCB slot. Returns 1 if still running.
+ */
 int32_t process_reap_zombie(uint32_t child_pid, int32_t *out_status,
                             void *stdout_dst, uint32_t stdout_cap, uint32_t *stdout_len_out) {
     struct ProcessControlBlock *child = process_find_by_pid(child_pid);

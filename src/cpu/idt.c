@@ -11,6 +11,11 @@ struct IDTR _idt_idtr = {
     .address = &interrupt_descriptor_table,
 };
 
+/*
+ * set_interrupt_gate: Encodes a 32-bit ISR address, GDT code selector, and
+ * privilege level (DPL 0 for kernel-only, DPL 3 for user syscalls) into an
+ * 8-byte x86 IDTGate descriptor (splitting the handler address into low/high 16 bits).
+ */
 void set_interrupt_gate(uint8_t int_vector, void *handler_address,
                         uint16_t gdt_seg_selector, uint8_t privilege) {
     uintptr_t handler = (uintptr_t)handler_address;
@@ -28,6 +33,11 @@ void set_interrupt_gate(uint8_t int_vector, void *handler_address,
     };
 }
 
+/*
+ * initialize_idt: Populates IDT vectors 0..63 with the assembly stubs from
+ * `isr_stub_table` (DPL 0), opens vector 0x30 with DPL 3 so Ring-3 user programs
+ * can invoke syscalls via `int $0x30`, loads IDTR (`lidt`), and enables IRQs (`sti`).
+ */
 void initialize_idt(void) {
     memset(&interrupt_descriptor_table, 0, sizeof(interrupt_descriptor_table));
     for (uint32_t i = 0; i < ISR_STUB_TABLE_LIMIT; ++i)

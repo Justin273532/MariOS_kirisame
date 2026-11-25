@@ -263,7 +263,12 @@ static uint32_t alloc_entry_slot(void) {
     return 0;
 }
 
-/* Allocate blocks into extents (greedy largest contiguous runs so big files like doom1.wad use 1 extent!) */
+/*
+ * alloc_extents_for_file: Greedy contiguous block allocator for MariFS.
+ * Scans the block bitmap for the largest contiguous free runs and records them
+ * as `(start_block, block_count)` extents (up to MARIFS_DIRECT_EXTENTS inline,
+ * overflowing into a 1-sector indirect extent table if fragmented).
+ */
 static bool alloc_extents_for_file(struct MariFSEntry *e, uint32_t blocks_needed,
                                    struct MariFSExtent *indirect_out, uint32_t *indirect_cnt_out) {
     e->extent_count = 0;
@@ -334,6 +339,12 @@ static void free_entry_extents(struct MariFSEntry *e) {
     e->indirect_extent_block = 0;
 }
 
+/*
+ * marifs_read_offset: Random-access streaming reader for MariFS files.
+ * Walks the file's direct (and optional indirect) extents to locate `offset`,
+ * handles unaligned head bytes, bulk-reads aligned 512B sectors (up to 16 at
+ * a time so IRQs stay responsive), and copies any trailing partial sector.
+ */
 int32_t marifs_read_offset(uint32_t entry_id, uint32_t offset, void *buf, uint32_t length) {
     if (!fs_ready || entry_id < MARIFS_ROOT_ID || entry_id >= MARIFS_MAX_ENTRIES || !buf)
         return -1;
@@ -443,6 +454,12 @@ int8_t marifs_read_directory(struct MariFSRequest *request) {
     return 0;
 }
 
+/*
+ * marifs_write: Creates a new file or directory in MariFS.
+ * Allocates an entry slot and contiguous extents, writes payload sectors +
+ * indirect extent block (if needed) to disk, syncs the entry/bitmap/superblock,
+ * and inserts `(name_hash, id)` + `(dir_key, id)` into both B+ Tree indexes.
+ */
 int8_t marifs_write(struct MariFSRequest *request) {
     if (!fs_ready || !request) return -1;
     if (!is_valid_dir(request->parent_inode)) return 2;

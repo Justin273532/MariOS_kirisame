@@ -88,6 +88,11 @@ struct GDTR _gdt_gdtr = {
     .address = &global_descriptor_table,
 };
 
+/*
+ * gdt_install_tss: Patches the 24-bit/32-bit base address of `_interrupt_tss_entry`
+ * into GDT entry 5 (the Task State Segment descriptor). Must be called before
+ * `set_tss_register()` (`ltr 0x28`) so the CPU can locate TSS.esp0 on Ring 3->0 traps.
+ */
 void gdt_install_tss(void) {
     uint32_t base = (uint32_t) &_interrupt_tss_entry;
     global_descriptor_table.table[5].base_high = (base & (0xFF << 24)) >> 24;

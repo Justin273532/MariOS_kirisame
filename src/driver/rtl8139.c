@@ -35,6 +35,11 @@ static uint32_t rx_offset = 0;
 static uint8_t *tx_bufs = NULL; /* 4 * 2048 = 8 KiB = 2 frames */
 static uint8_t  tx_cur = 0;
 
+/*
+ * rtl8139_init: Discovers the Realtek RTL8139 NIC on PCI, enables bus mastering,
+ * allocates physically contiguous RX (16 KiB) and TX (8 KiB) buffers, resets the
+ * chip, reads its 6-byte MAC, programs RBSTART/IMR/RCR, and unmasks the NIC IRQ.
+ */
 bool rtl8139_init(void) {
     struct PCIDevice dev;
     if (!pci_find_device(RTL_VENDOR_ID, RTL_DEVICE_ID, &dev))
@@ -108,6 +113,11 @@ bool rtl8139_send_frame(const void *frame, uint16_t length) {
     return true;
 }
 
+/*
+ * rtl8139_poll: Drains all received Ethernet frames from the 8 KiB RX ring
+ * buffer, strips the 4-byte hardware CRC, passes them up to `net_handle_rx_frame()`,
+ * and updates CAPR (Current Address of Packet Read) with 4-byte alignment.
+ */
 void rtl8139_poll(void) {
     if (!nic_present) return;
     while ((in((uint16_t)(nic_iobase + RTL_REG_CMD)) & 0x01u) == 0) {

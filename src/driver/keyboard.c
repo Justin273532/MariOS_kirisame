@@ -164,6 +164,10 @@ static uint16_t modifier_bit(uint16_t key) {
     }
 }
 
+/*
+ * translate: Converts a raw key code + active modifier state (Shift, CapsLock,
+ * NumLock, Ctrl, Alt/Meta) into an ASCII character and sets `has_character`.
+ */
 static void translate(struct KeyboardEvent *event) {
     uint16_t key = event->key;
     bool shift = (modifiers & KEY_MOD_SHIFT) != 0;
@@ -188,6 +192,12 @@ static void translate(struct KeyboardEvent *event) {
     event->character = c;
 }
 
+/*
+ * keyboard_handle_scancode: State machine for PS/2 Scancode Set 1.
+ * Handles 0xE1 (6-byte Pause), 0xE0 (extended keys like arrows), make/break
+ * (bit 7 = 1 on release), modifier/lock keys, Ctrl+C interrupt flagging,
+ * compositor hotkeys (F2/Ctrl+Tab/Alt+Tab), and pushes events into the ring buffer.
+ */
 void keyboard_handle_scancode(uint8_t scancode) {
     if (scancode == 0xFA || scancode == 0xFE) {
         return;
